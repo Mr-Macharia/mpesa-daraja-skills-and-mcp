@@ -1,138 +1,98 @@
-# Roadmap: 0.1.5
+# Roadmap: 0.1.7
 
-Everything below ships on one release day. Work happens on the local branch `release/0.1.5`, one commit per item. `pytest mcp-server` and `python tools/sync_skills.py --check` pass at every commit, and so do the `node/` tests once they exist. Nothing is pushed or tagged until the whole list is done.
+0.1.5 and 0.1.6 have shipped (see [CHANGELOG.md](../CHANGELOG.md)). 0.1.7 makes money paths safe under concurrency, adds the simulator, and adds spending budgets.
 
-Packages on release day:
-- PyPI: `mpesa-daraja-mcp` 0.1.5 (`mpesa-daraja` on PyPI belongs to another project).
-- npm: `mpesa-daraja` 0.1.0 and `n8n-nodes-daraja-mpesa` 0.1.0 (`n8n-nodes-mpesa-daraja` is taken on npm).
+Work happens on the branch `release/0.1.7`, one commit per item, in the order below. `pytest mcp-server`, `python tools/sync_skills.py --check` and the `node/` tests pass at every commit. Nothing is pushed or tagged until the whole list is done.
 
 ## Principles
 
 - We never hold users' credentials. Everything runs locally or self-hosted.
-- Build for integrators first, then learners, then agent builders.
-- Users install packages, not the repo, so one repo holds Python (`mcp-server/`), skills (`skills/`) and Node (`node/`).
-- Skills work out what they can (env, `mpesa_setup_status`, the codebase) and ask the user at most 2–3 questions, each with a suggested default.
 - The agent never reports "paid" until a confirmed result code `0` arrives.
-- Python and Node behave the same, enforced by shared JSON fixtures.
-
-## Layout
-
-```
-mcp-server/        Python server, library and CLI
-skills/            Agent Skills
-node/
-  packages/mpesa-daraja/            TS library + Vercel AI adapter
-  packages/n8n-nodes-daraja-mpesa/        n8n nodes + M-Pesa Trigger
-shared/fixtures/   JSON test cases both languages must pass
-examples/n8n/      importable workflows
-```
+- Python and Node behave the same, enforced by `shared/fixtures/`. A rule changes there first.
+- Guardrails are enforced in code, never by asking the model.
+- Money safety comes before features.
 
 ## Items, in build order
 
-### 1. Guardrails
-- `DARAJA_READ_ONLY=true` hides every money-moving tool. For support bots, reconciliation and learning.
-- `DARAJA_APPROVAL_THRESHOLD`: payouts above it pause for a yes/no in the chat (MCP elicitation). Off until set. No hard caps by default.
-- `DARAJA_ALLOWED_RECIPIENTS`: optional recipient allowlist.
-- Refunds and reversals count as payouts and must quote the original M-Pesa transaction ID (`refund_of` on B2C).
-- Named `DARAJA_*` like every other setting, so they load from config files too.
-- Status: done.
+### 1. One payout per idempotency key, even under concurrency
+- Reserve the key before sending, with an atomic insert in a new `SENDING` status. A record left in `SENDING` is treated like `UNKNOWN`.
+- Add a "reserve" operation to the Node `Store` interface, and to `MemoryStore` and the n8n store.
+- Store a 5xx response without a Daraja `errorCode` as `UNKNOWN`, not `FAILED`.
 
-Done when: tests cover hidden tools, the approve/decline/unsupported-client paths, and the allowlist.
+Done when: a test with two concurrent calls on the same key sends one request, in Python and Node; a test with a crash between send and save never resends; 502, 503 and 504 responses come back `UNKNOWN`.
 
-### 2. Self-hosting and n8n via MCP
-- `Dockerfile` and `docker-compose.yml` that run the server and receiver together, with the result store on a persistent volume.
-- A streamable-HTTP transport mode for remote agents (n8n, cloud agents, teammates).
-- A required bearer token, `DARAJA_MCP_TOKEN`. HTTP mode refuses to start without one.
-- Hosted mode starts read-only with the approval threshold on.
-- A deployment guide: a VPS with Caddy for HTTPS, plus Railway/Fly.
-- An n8n guide using the MCP Client Tool node, plus an importable workflow in `examples/n8n/`.
+### 2. n8n fixes
+- Change the trigger's webhook path from `mpesa` to a path without C2B's forbidden words (`mpesa`, `m-pesa`, `safaricom`, `exec`, `cmd`, `sql`, `query`).
+- Test whether parallel executions lose results or double-send through the static data store. Fix what the test shows, or document the limit in the node and README.
 
-- Built: `DARAJA_MCP_TOKEN` (not `MPESA_`), and callbacks are served on the MCP port so one HTTPS URL covers both. Status: done.
+Done when: a test checks the generated URL against the forbidden words, and the concurrency behaviour is tested and fixed or documented.
 
-Why: callbacks always arrive at a stable URL, cloud agents can reach the server, the team shares one setup, and results survive restarts. Credentials stay on the user's own server.
+### 3. Metadata and attribution
+- The author's full name (with the handle) in `pyproject.toml`, each `package.json`, `plugin.json`, `marketplace.json` and the LICENSE files.
+- `Homepage` and `Documentation` point to https://agent-kit.gichogumacharia.tech. Add `CITATION.cff`.
 
-### 3. CLI redesign, quickstart and rename
-Easy, useful and polished, in the spirit of the LangChain CLI. Built with Typer and Rich: grouped help, colours, spinners, tables and prompts, with `--json` output for scripts and agents.
+Done when: `twine check`, `npm pack --dry-run` and the packaging tests pass, and the version test still matches `pyproject.toml` and `server.json`.
 
-```
-mpesa init | status       set up and check credentials
-mpesa dev                 server + receiver + tunnel, live callback log
-mpesa up                  self-host via docker compose
-mpesa serve [--http]      the MCP server
-mpesa pay stk|b2c|…       move money (with guardrails)
-mpesa result <id>   mpesa balance   mpesa explain <code>
-mpesa skills install      copy skills into Claude/Cursor/etc.
-mpesa upgrade
-```
+### 4. History
+- `mpesa history`, filtered by status, kind and date, with `--json` and `--csv`.
+- A read-only MCP tool, `mpesa_list_requests`, and `listRequests` in the Node library.
 
-- The PyPI package stays `mpesa-daraja-mcp` (`mpesa-daraja` is taken on PyPI); it adds the `mpesa` CLI, with `mpesa-daraja` and `mpesa-mcp` as alias commands.
-- The CLI shares the guardrails from item 1.
-- Built: `uvx mpesa-daraja-mcp` with no arguments is still the stdio server, `setup` maps to `init`, and the config folder keeps its old name. `mpesa dev` saves the tunnel URL to the config file, so the agent's server picks it up on restart. `mpesa up` writes a compose file that installs from PyPI, so it works without the repo. Status: done.
+Done when: tests cover the filters and the export, and the tool appears in read-only mode.
 
-### 4. Callback forwarding
-- `MPESA_FORWARD_URL`: the receiver POSTs each callback on to the user's app, signed with HMAC (`MPESA_FORWARD_SECRET`). Callbacks are still stored for `mpesa_get_result`.
-- Built as `DARAJA_FORWARD_URL` / `DARAJA_FORWARD_SECRET`: background retries, a 5-minute replay window, and verify snippets for Python and Node in `docs/forwarding.md`. Status: done.
+### 5. Waiting for results that arrive later
+- `--wait` on `mpesa balance`, `mpesa pay b2c`, `mpesa pay b2b`, `mpesa pay reverse` and a new `mpesa status`.
+- A `wait` option on the matching MCP tools and Node methods. When the wait ends with no callback, it falls back to Transaction Status.
 
-### 5a. `daraja-payment-design` skill
-A cross-cutting skill that every recipe links to:
-- **State machine:** `initiated → accepted → confirmed | failed | timed_out → reversed`, and which signal moves each step.
-- **Ledger design:** append-only `payments` and `payment_events` tables, double-entry, integer shillings, a unique `MpesaReceiptNumber`, and an example SQL schema.
-- **Confirmation handling:** respond to Safaricom fast and process asynchronously, keep duplicate callbacks harmless, check the amount against the order, and verify where callbacks come from.
-- **Reversals and refunds:** reversal versus B2C refund, partial refunds, record each as a new ledger entry, and the approval guardrail.
-- **Reconciliation:** a daily job against Pull Transactions / Account Balance, sorting out orphans and mismatches.
-- **Failure testing and go-live:** sandbox scenarios (cancel, timeout, wrong PIN, duplicate callback, missing callback) and a production go-live checklist.
-- `check_integration.py`: 5–6 high-signal checks (float amounts, paid on `ResponseCode`, no unique receipt constraint, slow callback route, …). The source is in `shared/scripts/`.
-- Built: 6 checks (plus hardcoded secrets and HTTP callback URLs), the schema in `reference.md`, and routing from `mpesa-daraja`. Status: done.
+Done when: tests cover a callback arriving in time, no callback with the status fallback, and the timeout.
 
-### 5b. Use-case recipes
-One page each, linking to the per-API skills and to `daraja-payment-design`, each with a short "needs" list for the intake:
-- Online checkout
-- Payroll and payouts
-- Paybill collections and reconciliation
-- Ratiba recurring billing
-- `agent-storefront`
+### 6. Simulator core
+- `DARAJA_ENV=simulator`: a simulated world (customers with balances and PINs, shortcodes with balances, receipts in Safaricom's format) behind Daraja's real paths and payloads, with tokens that expire.
+- Callbacks to any URL, `http://localhost` included, with no tunnel.
+- Scenarios chosen per phone number, in a scenario file, or with a test header: success, cancelled (1032), timeout (1037), wrong PIN (2001), insufficient funds (1), duplicate callback, no callback, queue timeout.
+- `mpesa mock` in Python and an in-process simulator in Node. Both read the same scenario files and pass `shared/fixtures/`. Every result is labelled `SIMULATED`.
 
-`agent-storefront`:
-- First works out the kind of store: a developer-built store with a backend, or an agent-only seller.
-- Order, then STK Push, then a confirmed result code `0`, then fulfil and send a receipt.
-- `AccountReference` = order ID. The MCP is not an order database.
-- A developer-built store gets results through forwarding. An agent-only seller tracks orders through `mpesa_get_result` and a CSV sales log.
-- After a failed or cancelled payment, the customer gets one new prompt with a new idempotency key. Nothing is re-sent while the outcome is unknown.
-- Collecting money needs no approval, because the customer enters their own PIN. Refunds go through the approval step.
-- Built: each recipe is its own skill (`daraja-checkout`, `daraja-payouts`, `daraja-paybill-collections`, `daraja-recurring-billing`, `daraja-agent-storefront`), routed from `mpesa-daraja`; `sales_log.py` is the CSV log. Status: done.
+Done when: every MCP tool and CLI command works in simulator mode; the scenarios above have tests in both languages; the README shows getting started with no Safaricom account.
 
-### 6. Teach-me
-- A learning roadmap and categories, sandbox only. Production credentials are refused.
-- A build-your-own-gateway track.
-- Diagrams and plain language, with few analogies.
-- Built: the `daraja-teach-me` skill, with `lessons.md` (categories F, C, K, P, O, D) and `gateway-track.md` (G1–G6), routed from `mpesa-daraja`. Status: done.
+### 7. Cost tracking and budgets
+- **Tracking:**
+  - money out by category, recipient and day;
+  - money in;
+  - M-Pesa fees from a dated tariff table.
+- **Budgets:**
+  - set by period (day, week, month) and scope (overall, category, recipient);
+  - set with `mpesa budget set` or a `DARAJA_BUDGETS` setting;
+  - each budget refuses, asks for approval, or alerts when crossed.
+- **Checked atomically:** the budget check happens in the same step that reserves the payment key (item 1).
+- **What agents see:** every money tool reports the budget left, and approval prompts say how much of the budget a payout uses.
+- **Reports:** `mpesa spend` (with `--csv`), and a read-only `mpesa_spending_summary` tool.
 
-### 7. Agent payments module and Python adapters
-- In `mcp-server/`, reusing `client.py`, the validation code and the guardrails. Usable from any agent framework, the way a web-search tool is.
-- Adapters for LangChain and the OpenAI Agents SDK.
-- Built: `mpesa_mcp/agent.py` (`mpesa_tools`, with an `approve` callback that takes the place of elicitation), `mpesa_mcp/integrations/{langchain,openai_agents}.py`, the `[langchain]` and `[openai-agents]` extras, and `docs/agent-frameworks.md`. Status: done.
+Done when: two concurrent payouts can't overspend a budget (tested in both languages), and the refuse, approve and alert paths are tested.
 
-### 8. Shared fixtures and the Node library
-- `shared/fixtures/`: JSON cases covering validation, error codes, Daraja spellings and guardrail behaviour. The Python tests consume them.
-- `node/packages/mpesa-daraja`: the TS client, validation, idempotency, guardrails and callback parsing, plus the Vercel AI SDK adapter. It must pass the shared fixtures.
-- Built: seven fixture files (phones, amounts, STK password, result codes, validation, callbacks, guardrails) run by `mcp-server/tests/test_fixtures.py` and the Node tests. The Node package has no runtime dependencies, a `Store` interface for idempotency (`MemoryStore` by default), `mpesaTools` for any agent and `mpesa-daraja/ai` for the Vercel AI SDK. CI runs it on Node 22 and 24; the release workflow publishes it to npm with provenance. Status: done.
+### 8. A verified n8n node, usable as an AI Agent tool
+- Bundle `mpesa-daraja` into the n8n package, so it has no runtime dependencies. Keep environment and file access out of the bundle.
+- Set `usableAsTool: true`. In the tool version, the AI can't set `Approved`, and only read-only operations and STK Push are on until the credential allows payouts.
+- Run n8n's linter and `@n8n/scan-community-package` in CI, then submit for verification.
 
-### 9. n8n nodes
-- `node/packages/n8n-nodes-daraja-mpesa`: action nodes (STK Push, B2C, …) and an M-Pesa Trigger node that fires on callbacks. Built on the Node library.
-- Built: named `n8n-nodes-daraja-mpesa` because `n8n-nodes-mpesa-daraja` is taken on npm. Guardrails live on the credential; above the threshold a payout needs its Approved field set by a human approval step. Requests and results are kept in the workflow's static data. Status: done.
+Done when: the package installs with no dependencies, the scan passes, and a test shows the tool version can't set `Approved`.
 
-### 10. One-line install
-- `install.sh` (`curl … | sh`) and `install.ps1` (`irm … | iex`). They install `uv` if it's missing, then `uv tool install mpesa-daraja-mcp`. `uvx`, `pipx` and `pip` remain alternatives.
-- Built: served from raw GitHub URLs on `main`, so they work before the website exists (the site can redirect to them later). `MPESA_DARAJA_VERSION` pins a version. CI runs both on fresh Ubuntu, macOS and Windows machines. Status: done.
+### 9. Chat-only tutor
+- A version of `daraja-teach-me` for chat apps that can't run commands, such as the Gemini app and Claude.ai. It uses the same lessons, shows real recorded responses from the fixtures, and links each lesson to the website.
+- A downloadable file set, with upload steps for the Gemini app (Settings, then Skills) and Claude.ai.
+- Add Antigravity CLI to `mpesa init` and `mpesa skills install`.
 
-### 11. More Python adapters
-- Agno, Google ADK and CrewAI, alongside LangChain and the OpenAI Agents SDK.
-- Built: `mpesa_mcp/integrations/{agno,google_adk,crewai}.py`, the `[agno]`, `[google-adk]` and `[crewai]` extras, `[frameworks]` for all five, and a CI job that tests every adapter. CrewAI is held at 1.6.x because later versions pin `mcp<2`. Status: done.
+Done when: the skill passes `skills-ref validate`, and works in the Gemini app and Claude.ai on a manual check.
 
 ## Release
-After review: bump `mcp-server/pyproject.toml` and `mcp-server/server.json` together, merge into `main`, tag, and publish all packages on the same day.
+After review: bump `mcp-server/pyproject.toml`, `mcp-server/server.json` and the npm package versions together, update the CHANGELOG, merge into `main`, tag `v0.1.7`, and publish all packages on the same day.
 
-## Deferred
-- A hosted MCP and OAuth for other people's accounts (we never hold credentials).
-- App templates (`mpesa new`). Recipes cover building into an existing app.
-- Documentation website: a separate repo with polished UI, authoring and explainers.
+## Later
+Planned, but not in 0.1.7:
+- platform mode, for one app serving many tills;
+- the browser relay and lessons using your own keys;
+- starter apps;
+- ready-made agents;
+- `mpesa ui`;
+- refund and bulk payout tools;
+- invoices and reconciliation.
+
+The full backlog lives in the maintainer's local ideas notes.
