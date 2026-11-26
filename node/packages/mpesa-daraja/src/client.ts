@@ -13,6 +13,15 @@ import {
 import { MemoryStore, OPEN_STATUSES, type RequestRecord, type Status, type Store } from "./store.ts";
 import { type Api, validate } from "./validation.ts";
 
+/** What callers see: SENDING (stored only) reads as UNKNOWN. */
+export type Reported = Exclude<Status, "SENDING">;
+
+/** Mark an error raised before the payment request reached Daraja, so its key can be retried. */
+function notSent<E>(exc: E): E {
+  if (exc && typeof exc === "object") (exc as { notSent?: boolean }).notSent = true;
+  return exc;
+}
+
 export const BASE_URLS = {
   sandbox: "https://sandbox.safaricom.co.ke",
   production: "https://api.safaricom.co.ke",
@@ -58,7 +67,7 @@ export class DarajaError extends Error {
 
 /** One result shape for every money-moving or asynchronous call. */
 export interface Outcome {
-  status: Status;
+  status: Reported;
   /** Plain-language next step. ACCEPTED is never "paid". */
   message: string;
   idempotency_key?: string;
@@ -143,13 +152,13 @@ function idsFrom(resp: unknown): Record<string, string> {
   return ids;
 }
 
-function ackStatus(resp: unknown): Status {
+function ackStatus(resp: unknown): Reported {
   if (!resp || typeof resp !== "object") return "FAILED";
   const r = resp as Record<string, any>;
   return String(r.ResponseCode ?? "") === "0" || String(r.code ?? "") === "0" ? "ACCEPTED" : "FAILED";
 }
 
-function message(status: Status, kind: string, ref: string): string {
+function message(status: Reported, kind: string, ref: string): string {
   switch (status) {
     case "ACCEPTED":
       return `Accepted for processing only - NOT yet completed. Check getResult('${ref}'); if no callback arrives, ` +
@@ -163,7 +172,7 @@ function message(status: Status, kind: string, ref: string): string {
   }
 }
 
-function outcome(key: string | undefined, kind: string, status: Status, ids: Record<string, string>, raw: unknown,
+function outcome(key: string | undefined, kind: string, status: Reported, ids: Record<string, string>, raw: unknown,
   duplicate = false, parsed?: Parsed): Outcome {
   const ref = key ?? Object.values(ids)[0] ?? "";
   const code = parsed?.result_code;
@@ -271,10 +280,11 @@ export class Daraja {
     const api = VALIDATE_AS[path];
     if (api) {
       const problems = validate(api, payload);
-      if (problems.length) throw new Error("Request failed local validation (nothing was sent): " + problems.join("; "));
+      if (problems.length) throw notSent(new Error("Request failed local validation (nothing was sent): " + problems.join("; ")));
     }
     for (const attempt of [0, 1]) {
-      const token = await this.getToken(attempt === 1);
+      // No token: the payment request was not sent (or Daraja answered it 401, unprocessed).
+      const token = await this.getToken(attempt === 1).catch((exc) => { throw notSent(exc); });
       const { status, body } = await this.request(`${this.baseUrl}${path}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -318,24 +328,39 @@ export class Daraja {
     const found = await this.store.latestResult([rec.key, ...rec.ids]);
     const { _ids, ...response } = rec.response;
     const ids = (_ids as Record<string, string>) ?? idsFrom(rec.response);
-    return outcome(rec.key, rec.kind, rec.status, ids, found?.parsed ?? response, duplicate, found?.parsed);
+    const status: Reported = rec.status === "SENDING" ? "UNKNOWN" : rec.status; // sent, reply never saved (crash)
+    return outcome(rec.key, rec.kind, status, ids, found?.parsed ?? response, duplicate, found?.parsed);
   }
 
-  /** Send at most once per idempotency key (FAILED requests may be re-sent). */
+  /**
+   * Send at most once per idempotency key (FAILED requests may be re-sent). The key is reserved (SENDING)
+   * before the request leaves, so racing calls and a crash between send and save never send twice.
+   */
   private async sendOnce(kind: string, key: string, send: () => Promise<any>, extraIds: Record<string, string> = {}): Promise<Outcome> {
-    const previous = await this.store.getRequest(key);
-    if (previous && previous.status !== "FAILED") return this.recordOutcome(previous, true);
+    const previous = await this.store.reserve(key, kind);
+    if (previous) return this.recordOutcome(previous, true);
+    const extra = Object.values(extraIds);
     let resp: any;
     try {
       resp = await send();
     } catch (exc) {
-      if (exc instanceof DarajaError) {
-        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: exc.body }, ids: Object.values(extraIds) });
+      if ((exc as { notSent?: boolean })?.notSent) {
+        // Nothing reached Daraja: release the key so it can be sent once the cause is fixed.
+        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: String(exc) }, ids: extra });
         throw exc;
       }
-      if (exc instanceof Error && exc.message.startsWith("Request failed local validation")) throw exc;
+      if (exc instanceof DarajaError) {
+        const b = exc.body as Record<string, any> | undefined;
+        if (exc.status >= 500 && !(b && typeof b === "object" && typeof b.errorCode === "string")) {
+          // A gateway error with no Daraja errorCode: the request may still have been processed.
+          await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc), body: exc.body }, ids: extra });
+          throw new Error(`Gateway error HTTP ${exc.status}, outcome UNKNOWN for '${key}': check before retrying`);
+        }
+        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: exc.body }, ids: extra });
+        throw exc;
+      }
       // No answer: it may or may not have been processed.
-      await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc) }, ids: Object.values(extraIds) });
+      await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc) }, ids: extra });
       throw new Error(`Network error, outcome UNKNOWN for '${key}': check before retrying (${exc})`);
     }
     const ids = { ...idsFrom(resp), ...extraIds };
@@ -381,7 +406,7 @@ export class Daraja {
       return this.recordOutcome(rec, false);
     }
     const found = await this.store.latestResult([id]);
-    if (found) return outcome(undefined, found.parsed.kind, found.status, { id }, found.parsed, false, found.parsed);
+    if (found) return outcome(undefined, found.parsed.kind, found.status as Reported /* results are never SENDING */, { id }, found.parsed, false, found.parsed);
     return { status: "UNKNOWN", duplicate: false, ids: { id },
       message: "No request or callback with this ID in this store. If it was sent elsewhere, use stkQuery or transactionStatus." };
   }

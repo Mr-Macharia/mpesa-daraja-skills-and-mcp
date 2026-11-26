@@ -9,7 +9,8 @@ import type { Daraja, Parsed, RequestRecord, Status, Store } from "mpesa-daraja"
 // mpesa-daraja is ESM and n8n loads nodes with require(), so it is imported dynamically.
 export const lib = () => import("mpesa-daraja");
 
-const OPEN: Status[] = ["ACCEPTED", "UNKNOWN"];
+const OPEN: Status[] = ["ACCEPTED", "UNKNOWN", "SENDING"];
+const WAITING: Status[] = ["SENDING", "ACCEPTED"];
 const MAX_RESULTS = 500;
 
 interface Data {
@@ -34,10 +35,28 @@ export class StaticDataStore implements Store {
     return rec && structuredClone(rec);
   }
 
+  /**
+   * Claim a key for one send (same rules as MemoryStore). Safe within one execution only: parallel
+   * executions each hold their own copy of static data, and n8n saves static data only when an
+   * execution ends, so a crash mid-execution loses the reservation (feature 13 covers both).
+   */
+  async reserve(key: string, kind: string) {
+    const prev = this.d.requests[key];
+    if (prev && prev.status !== "FAILED") return structuredClone(prev);
+    this.d.requests[key] = { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: prev?.ids ?? [] };
+    return undefined;
+  }
+
   async saveRequest(record: RequestRecord) {
     const prev = this.d.requests[record.key];
     const ids = [...new Set([...(prev?.ids ?? []), ...record.ids.filter(Boolean)])];
-    this.d.requests[record.key] = structuredClone({ ...record, ids });
+    // Only a request still waiting takes the new status: a callback that arrived first keeps its result.
+    const status = prev && !WAITING.includes(prev.status) ? prev.status : record.status;
+    this.d.requests[record.key] = structuredClone({ ...record, status, ids });
+    // A callback that arrived before this reply was saved could not find the request then.
+    const early = await this.latestResult(ids);
+    const saved = this.d.requests[record.key];
+    if (early && OPEN.includes(saved.status)) saved.status = early.status;
     for (const id of ids) this.d.index[id] = record.key;
   }
 

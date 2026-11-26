@@ -36,7 +36,7 @@ from pydantic import BaseModel, ConfigDict
 
 from . import helpers, settings, validation
 from .client import Config, DarajaClient, DarajaError
-from .store import ACCEPTED, FAILED, OPEN_STATUSES, SUCCESS, UNKNOWN, RequestRecord, Store
+from .store import ACCEPTED, FAILED, OPEN_STATUSES, SENDING, SUCCESS, UNKNOWN, RequestRecord, Store
 
 settings.load()
 
@@ -202,7 +202,9 @@ async def _post(c: DarajaClient, path: str, body: Any) -> Any:
     if api:
         problems = validation.validate(api, body)
         if problems:
-            raise ValueError("Request failed local validation (nothing was sent): " + "; ".join(problems))
+            exc = ValueError("Request failed local validation (nothing was sent): " + "; ".join(problems))
+            exc.not_sent = True  # type: ignore[attr-defined]
+            raise exc
     return await c.post(path, body)
 
 
@@ -346,24 +348,42 @@ def _record_outcome(rec: RequestRecord, duplicate: bool) -> Outcome:
     parsed = found[1] if found else None
     ids = rec.response.get("_ids") or _ids_from(rec.response)
     raw = parsed or {k: v for k, v in rec.response.items() if k != "_ids"}
-    return _outcome(rec.key, rec.kind, rec.status, ids, raw, duplicate=duplicate, parsed=parsed)
+    status = UNKNOWN if rec.status == SENDING else rec.status  # sent, reply never saved (crash)
+    return _outcome(rec.key, rec.kind, status, ids, raw, duplicate=duplicate, parsed=parsed)
 
 
 async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
                      extra_ids: dict[str, str] | None = None) -> Outcome:
-    """Send a request at most once per idempotency key (FAILED requests may be re-sent)."""
+    """Send a request at most once per idempotency key (FAILED requests may be re-sent).
+
+    The key is reserved (SENDING) before the request leaves, so racing calls and a crash between
+    send and save never send twice.
+    """
     st = state()
-    previous = st.get_request(key)
-    if previous and previous.status != FAILED:
+    previous = st.reserve(key, kind)
+    if previous is not None:
         return _record_outcome(previous, duplicate=True)
+    extra = list((extra_ids or {}).values())
     try:
         resp = await send()
-    except DarajaError as exc:  # Daraja answered: the request was rejected, not processed
-        st.save_request(key, kind, FAILED, exc.body, list((extra_ids or {}).values()))
+    except BaseException as exc:
+        if getattr(exc, "not_sent", False):  # nothing reached Daraja: release the key for a retry
+            st.save_request(key, kind, FAILED, {"error": str(exc)}, extra)
+            raise
+        if not isinstance(exc, DarajaError):
+            # No answer: it may or may not have been processed.
+            st.save_request(key, kind, UNKNOWN, {"error": str(exc)}, extra)
+            if isinstance(exc, httpx.HTTPError):
+                raise RuntimeError(
+                    f"Network error, outcome UNKNOWN for '{key}': query before retrying ({exc})") from exc
+            raise
+        if exc.status >= 500 and not (isinstance(exc.body, dict) and isinstance(exc.body.get("errorCode"), str)):
+            # A gateway error with no Daraja errorCode: the request may still have been processed.
+            st.save_request(key, kind, UNKNOWN, {"error": str(exc), "body": exc.body}, extra)
+            raise RuntimeError(f"Gateway error HTTP {exc.status}, outcome UNKNOWN for '{key}': "
+                               "query before retrying") from exc
+        st.save_request(key, kind, FAILED, exc.body, extra)  # Daraja answered: rejected, not processed
         raise
-    except httpx.HTTPError as exc:  # no answer: it may or may not have been processed
-        st.save_request(key, kind, UNKNOWN, {"error": str(exc)}, list((extra_ids or {}).values()))
-        raise RuntimeError(f"Network error, outcome UNKNOWN for '{key}': query before retrying ({exc})") from exc
     ids = {**_ids_from(resp), **(extra_ids or {})}
     status = _ack_status(resp)
     stored = {**resp, "_ids": ids} if isinstance(resp, dict) else {"response": resp, "_ids": ids}

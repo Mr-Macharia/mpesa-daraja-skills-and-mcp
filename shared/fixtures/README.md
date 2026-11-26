@@ -11,5 +11,6 @@ Language-neutral test cases for the rules every M-Pesa Daraja client in this rep
 | `validation.json` | Request-body validation, including Daraja's spellings (`RecieverIdentifierType`, `Occassion`) |
 | `callbacks.json` | Callback parsing and correlation IDs |
 | `guardrails.json` | Read-only mode, the live-money lock, the recipient allowlist, the approval threshold, idempotency |
+| `idempotency.json` | One send per idempotency key (the `SENDING` reservation), which errors are UNKNOWN rather than FAILED, failures before sending, and callbacks that arrive before the reply is saved |
 
 Each file starts with a `_doc` line describing how to read its cases. To change a rule, change the fixture first, then make both libraries pass.

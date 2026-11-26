@@ -1,0 +1,147 @@
+{
+  "_doc": "One send per idempotency key. reserve: `existing` is the stored status before the call (null = new key); `sends` says whether the request goes to Daraja; `stored` is the status right after the reservation; `reported` is what a duplicate caller sees (null when it sends). SENDING is never shown to callers. http_errors: a Daraja reply with this HTTP status and body is stored as `stored`. A 5xx without an errorCode may have been processed, so it is UNKNOWN. before_send: a failure before the payment request reaches Daraja (local validation, or no OAuth token) is stored FAILED, so the key can be retried. callback_first: a callback that arrives before the reply is saved keeps its status; the reply never overwrites it.",
+  "reserve": [
+    {
+      "name": "new key",
+      "existing": null,
+      "sends": true,
+      "stored": "SENDING",
+      "reported": null
+    },
+    {
+      "name": "accepted",
+      "existing": "ACCEPTED",
+      "sends": false,
+      "stored": "ACCEPTED",
+      "reported": "ACCEPTED"
+    },
+    {
+      "name": "success",
+      "existing": "SUCCESS",
+      "sends": false,
+      "stored": "SUCCESS",
+      "reported": "SUCCESS"
+    },
+    {
+      "name": "unknown",
+      "existing": "UNKNOWN",
+      "sends": false,
+      "stored": "UNKNOWN",
+      "reported": "UNKNOWN"
+    },
+    {
+      "name": "sending (crash before save)",
+      "existing": "SENDING",
+      "sends": false,
+      "stored": "SENDING",
+      "reported": "UNKNOWN"
+    },
+    {
+      "name": "failed is re-armed",
+      "existing": "FAILED",
+      "sends": true,
+      "stored": "SENDING",
+      "reported": null
+    }
+  ],
+  "http_errors": [
+    {
+      "name": "502 bad gateway",
+      "status": 502,
+      "body": {
+        "message": "Bad Gateway"
+      },
+      "stored": "UNKNOWN"
+    },
+    {
+      "name": "503 unavailable",
+      "status": 503,
+      "body": {},
+      "stored": "UNKNOWN"
+    },
+    {
+      "name": "504 gateway timeout",
+      "status": 504,
+      "body": {
+        "fault": "timeout"
+      },
+      "stored": "UNKNOWN"
+    },
+    {
+      "name": "500 non-JSON body",
+      "status": 500,
+      "body": "<html>Internal Server Error</html>",
+      "stored": "UNKNOWN"
+    },
+    {
+      "name": "500 with errorCode",
+      "status": 500,
+      "body": {
+        "errorCode": "500.003.02",
+        "errorMessage": "System is busy"
+      },
+      "stored": "FAILED"
+    },
+    {
+      "name": "503 with errorCode",
+      "status": 503,
+      "body": {
+        "errorCode": "500.003.03",
+        "errorMessage": "Quota violation"
+      },
+      "stored": "FAILED"
+    },
+    {
+      "name": "400 with errorCode",
+      "status": 400,
+      "body": {
+        "errorCode": "400.002.02",
+        "errorMessage": "Bad Request - Invalid Amount"
+      },
+      "stored": "FAILED"
+    }
+  ],
+  "before_send": [
+    {
+      "name": "local validation",
+      "setup": "invalid_command",
+      "stored": "FAILED"
+    },
+    {
+      "name": "token gateway error",
+      "setup": "token_503",
+      "stored": "FAILED"
+    },
+    {
+      "name": "token network error",
+      "setup": "token_network",
+      "stored": "FAILED"
+    }
+  ],
+  "callback_first": [
+    {
+      "name": "success callback then ACCEPTED reply",
+      "callback": "SUCCESS",
+      "reply": "ACCEPTED",
+      "stored": "SUCCESS"
+    },
+    {
+      "name": "failed callback then ACCEPTED reply",
+      "callback": "FAILED",
+      "reply": "ACCEPTED",
+      "stored": "FAILED"
+    },
+    {
+      "name": "queue timeout then ACCEPTED reply",
+      "callback": "UNKNOWN",
+      "reply": "ACCEPTED",
+      "stored": "UNKNOWN"
+    },
+    {
+      "name": "no callback",
+      "callback": null,
+      "reply": "ACCEPTED",
+      "stored": "ACCEPTED"
+    }
+  ]
+}

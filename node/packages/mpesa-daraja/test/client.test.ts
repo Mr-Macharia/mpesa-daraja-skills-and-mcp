@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { Daraja, DarajaError, mpesaTools } from "../src/index.ts";
+import { Daraja, DarajaError, MemoryStore, mpesaTools } from "../src/index.ts";
 import { mpesaAiTools } from "../src/ai.ts";
 
 type Route = (body: any, headers: Headers) => [number, unknown];
@@ -192,3 +193,92 @@ test("securityCredential encrypts with the certificate's public key", async (t) 
   const plain = privateDecrypt({ key: readFileSync(`${dir}/key.pem`), padding: constants.RSA_PKCS1_PADDING }, Buffer.from(out, "base64"));
   assert.equal(plain.toString(), "Safaricom999!*!");
 });
+
+// ---------------------------------------------------------------- one send per idempotency key
+
+const IDEM = JSON.parse(readFileSync(new URL("../../../../shared/fixtures/idempotency.json", import.meta.url), "utf8"));
+const PAYOUT = { phone: "0712345678", amount: 100, remarks: "Refund", idempotencyKey: "k" };
+
+async function seed(store: MemoryStore, status: string | null) {
+  if (status === null) return;
+  await store.reserve("k", "b2c");
+  if (status !== "SENDING") await store.saveRequest({ key: "k", kind: "b2c", status: status as any, response: {}, ids: [] });
+}
+
+for (const c of IDEM.reserve) {
+  test(`reserve fixture: ${c.name}`, async () => {
+    const store = new MemoryStore();
+    await seed(store, c.existing);
+    const existing = await store.reserve("k", "b2c");
+    assert.equal(existing === undefined, c.sends);
+    assert.equal((await store.getRequest("k"))!.status, c.stored);
+  });
+
+  test(`send-once fixture: ${c.name}`, async () => {
+    const store = new MemoryStore();
+    await seed(store, c.existing);
+    const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK] });
+    const out = await client(f, { store }).b2cPayment(PAYOUT);
+    assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, c.sends ? 1 : 0);
+    if (!c.sends) {
+      assert.equal(out.duplicate, true);
+      assert.equal(out.status, c.reported);
+    }
+  });
+}
+
+for (const c of IDEM.http_errors) {
+  test(`http error fixture: ${c.name}`, async () => {
+    const store = new MemoryStore();
+    const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [c.status, c.body] });
+    await assert.rejects(client(f, { store }).b2cPayment(PAYOUT), c.stored === "UNKNOWN" ? /outcome UNKNOWN/ : DarajaError);
+    assert.equal((await store.getRequest("k"))!.status, c.stored);
+  });
+}
+
+test("two concurrent calls on one key send once", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK] });
+  const d = client(f);
+  const outs = await Promise.all([d.b2cPayment(PAYOUT), d.b2cPayment(PAYOUT)]);
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 1);
+  assert.deepEqual(outs.map((o) => o.duplicate).sort(), [false, true]);
+});
+
+test("a crash between send and save never resends", async () => {
+  const store = new MemoryStore();
+  await store.reserve("k", "b2c"); // sent, then the process died before saving the reply
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK] });
+  const d = client(f, { store });
+  const out = await d.b2cPayment(PAYOUT);
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 0);
+  assert.equal(out.status, "UNKNOWN");
+  assert.equal((await d.getResult("k")).status, "UNKNOWN");
+});
+
+for (const c of IDEM.before_send) {
+  test(`a failure before sending releases the key: ${c.name}`, async () => {
+    const store = new MemoryStore();
+    const token = c.setup === "token_503" ? () => [503, {}] : () => [0, new TypeError("fetch failed")];
+    const f = fake({
+      "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK],
+      ...(c.setup === "invalid_command" ? {} : { "/oauth/v1/generate": token as Route }),
+    });
+    const args = c.setup === "invalid_command" ? { ...PAYOUT, command: "NotACommand" as any } : PAYOUT;
+    await assert.rejects(client(f, { store }).b2cPayment(args));
+    assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 0);
+    assert.equal((await store.getRequest("k"))!.status, c.stored);
+    assert.equal(await store.reserve("k", "b2c"), undefined); // the key can be sent again
+  });
+}
+
+for (const c of IDEM.callback_first) {
+  test(`a callback before the reply keeps its result: ${c.name}`, async () => {
+    const store = new MemoryStore();
+    await store.reserve("k", "b2c");
+    if (c.callback) await store.addResult(["AG_1"], c.callback, { kind: "b2c" } as any);
+    for (const _ of [1, 2]) {
+      await store.saveRequest({ key: "k", kind: "b2c", status: c.reply, response: {}, ids: ["AG_1"] });
+      assert.equal((await store.getRequest("k"))!.status, c.stored);
+    }
+  });
+}

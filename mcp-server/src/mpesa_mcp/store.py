@@ -7,17 +7,22 @@ MCP event loop both use it, so every operation takes a lock.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Request lifecycle. Only FAILED may be re-sent under the same idempotency key:
-# ACCEPTED and UNKNOWN might still complete, SUCCESS already did.
-ACCEPTED, SUCCESS, FAILED, UNKNOWN = "ACCEPTED", "SUCCESS", "FAILED", "UNKNOWN"
-OPEN_STATUSES = (ACCEPTED, UNKNOWN)
+# Request lifecycle. reserve() writes SENDING before anything leaves the process; the reply
+# then moves it to ACCEPTED, FAILED or UNKNOWN. Only FAILED may be re-sent under the same
+# idempotency key: ACCEPTED, UNKNOWN and SENDING (a crash between send and save) might still
+# complete, SUCCESS already did. Callers never see SENDING: it reads as UNKNOWN.
+ACCEPTED, SUCCESS, FAILED, UNKNOWN, SENDING = "ACCEPTED", "SUCCESS", "FAILED", "UNKNOWN", "SENDING"
+OPEN_STATUSES = (ACCEPTED, UNKNOWN, SENDING)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -58,9 +63,24 @@ class Store:
     def __init__(self, path: str | Path):
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(str(path), check_same_thread=False)
+            # Create a new file owner-only before SQLite opens it; an existing file keeps its mode.
+            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        # isolation_level=None: transactions are explicit, so reserve() can use BEGIN IMMEDIATE.
+        self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=10, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
         self._lock = threading.Lock()
+
+    @contextmanager
+    def _tx(self) -> Iterator[None]:
+        """One write transaction, taking SQLite's write lock up front. Call with self._lock held."""
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
 
     # ------------------------------------------------------------------ #
     # Requests
@@ -79,17 +99,52 @@ class Store:
             ids = [r[0] for r in self._db.execute("SELECT id FROM request_ids WHERE key = ?", (row[0],))]
         return RequestRecord(row[0], row[1], row[2], row[3], json.loads(row[4] or "{}"), ids)
 
+    def reserve(self, key: str, kind: str) -> RequestRecord | None:
+        """Claim key for one send. None means the caller may send; otherwise the existing record.
+
+        Atomic across threads (the lock) and processes sharing the file (BEGIN IMMEDIATE).
+        A new key is inserted as SENDING; a FAILED key is re-armed to SENDING.
+        """
+        now = time.time()
+        with self._lock, self._tx():
+            row = self._db.execute("SELECT status FROM requests WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                self._db.execute(
+                    "INSERT INTO requests(key, kind, status, attempts, created_at, updated_at) "
+                    "VALUES (?,?,?,1,?,?)", (key, kind, SENDING, now, now))
+            elif row[0] == FAILED:
+                self._db.execute(
+                    "UPDATE requests SET status = ?, kind = ?, attempts = attempts + 1, updated_at = ? "
+                    "WHERE key = ?", (SENDING, kind, now, key))
+        if row is None or row[0] == FAILED:
+            return None
+        return self.get_request(key)
+
     def save_request(self, key: str, kind: str, status: str, response: Any, ids: list[str]) -> None:
         now = time.time()
-        with self._lock, self._db:
+        with self._lock, self._tx():
             self._db.execute(
                 "INSERT INTO requests(key, kind, status, response, created_at, updated_at) VALUES (?,?,?,?,?,?) "
-                "ON CONFLICT(key) DO UPDATE SET status=excluded.status, response=excluded.response, "
-                "attempts=attempts+1, updated_at=excluded.updated_at",
+                "ON CONFLICT(key) DO UPDATE SET response=excluded.response, "
+                # Only a request still waiting (SENDING, ACCEPTED) takes the new status: a callback
+                # that arrived before the reply was saved keeps its final result.
+                f"status=CASE WHEN requests.status IN ('{SENDING}', '{ACCEPTED}') "
+                "THEN excluded.status ELSE requests.status END, "
+                "updated_at=excluded.updated_at",
                 (key, kind, status, json.dumps(response, default=str), now, now),
             )
             for corr in filter(None, ids):
                 self._db.execute("INSERT OR REPLACE INTO request_ids(id, key) VALUES (?, ?)", (str(corr), key))
+            # A callback that arrived before this reply was saved could not find the request then.
+            linked = [str(c) for c in ids if c]
+            early = linked and self._db.execute(
+                f"SELECT status FROM results WHERE corr_id IN ({','.join('?' * len(linked))}) "
+                "ORDER BY rowid DESC LIMIT 1", linked).fetchone()
+            if early:
+                self._db.execute(
+                    f"UPDATE requests SET status = ? WHERE key = ? "
+                    f"AND status IN ({','.join('?' * len(OPEN_STATUSES))})",
+                    (early[0], key, *OPEN_STATUSES))
 
     # ------------------------------------------------------------------ #
     # Results
@@ -99,7 +154,7 @@ class Store:
         """Record a callback and move any matching open request to its final status."""
         now = time.time()
         blob = json.dumps(parsed, default=str)
-        with self._lock, self._db:
+        with self._lock, self._tx():
             for corr in {str(c) for c in corr_ids if c}:
                 self._db.execute(
                     "INSERT INTO results(corr_id, status, parsed, received_at) VALUES (?,?,?,?)",

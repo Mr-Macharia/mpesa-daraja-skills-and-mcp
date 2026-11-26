@@ -82,7 +82,8 @@ Tool annotations mark money-moving tools as `destructiveHint`, so MCP clients as
 - Responses with `ResponseCode "0"` are tagged `_note: ACCEPTED for processing only`, so the agent does not report them as completed payments.
 - **Idempotent money tools.** Each request is stored under an idempotency key. Repeating the key returns the stored request (`duplicate: true`) instead of paying again.
   - Only a definitively FAILED request is re-sent.
-  - ACCEPTED or UNKNOWN requests (queue timeouts, network errors) are never re-sent until their result is known.
+  - ACCEPTED or UNKNOWN requests (queue timeouts, network errors, gateway 5xx errors with no Daraja `errorCode`) are never re-sent until their result is known.
+  - The key is reserved before the request is sent, so two calls racing on the same key, or a crash between sending and saving, still send only once.
   - B2C, B2B and B2B Express require an explicit `idempotency_key`, e.g. `refund-order-1042`. Reversal, tax and Ratiba derive one from the transaction ID, the PRN and phone + name respectively. For STK the key is optional.
 
 ## Configuration

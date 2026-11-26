@@ -138,7 +138,13 @@ class DarajaClient:
 
     async def post(self, path: str, payload: Any, extra_headers: dict[str, str] | None = None) -> Any:
         for attempt in (0, 1):
-            headers = {"Authorization": f"Bearer {await self.token(force=attempt == 1)}"}
+            try:
+                token = await self.token(force=attempt == 1)
+            except Exception as exc:
+                # No token: the payment request was not sent (or Daraja answered it 401, unprocessed).
+                exc.not_sent = True  # type: ignore[attr-defined]
+                raise
+            headers = {"Authorization": f"Bearer {token}"}
             headers.update(extra_headers or {})
             resp = await self._http.post(f"{self.config.base_url}{path}", json=payload, headers=headers)
             if resp.status_code == 401 and attempt == 0:

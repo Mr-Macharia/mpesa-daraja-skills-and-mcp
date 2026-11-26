@@ -75,13 +75,13 @@ await daraja.b2cPayment({ phone: "0712345678", amount: 500, remarks: "Refund", i
 await daraja.b2bPayment({ receiverShortcode: "600001", amount: 2000, accountReference: "INV-778", idempotencyKey: "supplier-inv-778" });
 ```
 
-B2C and B2B need `initiatorName` and `securityCredential`. Use `securityCredential(password, certificate)` to encrypt the initiator password with Safaricom's certificate. If a payout fails with a network error, its outcome is `UNKNOWN`. Calling again with the same key returns the stored request instead of paying twice. Check `transactionStatus` before you decide anything.
+B2C and B2B need `initiatorName` and `securityCredential`. Use `securityCredential(password, certificate)` to encrypt the initiator password with Safaricom's certificate. If a payout fails with a network error, or a gateway 5xx with no Daraja `errorCode`, its outcome is `UNKNOWN`. Calling again with the same key returns the stored request instead of paying twice. Check `transactionStatus` before you decide anything.
 
 In production, every charge and payout is refused unless you set `allowLiveMoneyMovement: true` (`DARAJA_ALLOW_LIVE_MONEY_MOVEMENT=true`).
 
 ## Storage
 
-The default `MemoryStore` forgets everything when the process exits. That's fine for tests and scripts. In production, implement the four-method `Store` interface on your database, so a restart never forgets what was already sent:
+The default `MemoryStore` forgets everything when the process exits. That's fine for tests and scripts. In production, implement the five-method `Store` interface on your database, so a restart never forgets what was already sent. Make `reserve` atomic, for example an `INSERT ... ON CONFLICT DO NOTHING` plus re-arming a `FAILED` row in one transaction, so two processes can never both send the same key:
 
 ```ts
 const daraja = Daraja.fromEnv(process.env, { store: new PostgresStore(pool) });

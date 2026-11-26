@@ -126,3 +126,22 @@ test("errors become items with Continue On Fail, and money errors say not to bli
   assert.match(item.json.error, /HTTPS/);
   assert.match(item.json.error, /same idempotency key/);
 });
+
+test("the static data store reserves a key once", async () => {
+  const { StaticDataStore } = require("../dist/nodes/shared.js");
+  const store = new StaticDataStore({});
+  const [a, b] = await Promise.all([store.reserve("k", "b2c"), store.reserve("k", "b2c")]);
+  assert.equal(a, undefined);
+  assert.equal(b.status, "SENDING");
+  await store.saveRequest({ key: "k", kind: "b2c", status: "FAILED", response: {}, ids: [] });
+  assert.equal(await store.reserve("k", "b2c"), undefined); // FAILED is re-armed
+});
+
+test("the static data store keeps a callback that arrived before the reply", async () => {
+  const { StaticDataStore } = require("../dist/nodes/shared.js");
+  const store = new StaticDataStore({});
+  await store.reserve("k", "b2c");
+  await store.addResult(["AG_1"], "SUCCESS", { kind: "b2c" });
+  await store.saveRequest({ key: "k", kind: "b2c", status: "ACCEPTED", response: {}, ids: ["AG_1"] });
+  assert.equal((await store.getRequest("k")).status, "SUCCESS");
+});

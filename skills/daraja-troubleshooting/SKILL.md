@@ -51,8 +51,8 @@ Copy this and work through it:
 
 ## Retry policy
 
-- **Safe to retry** with exponential backoff and jitter: token requests, queries, and transient errors (5xx, 429, network).
-- **Never auto-retry** a money-moving request (B2C, B2B, tax, reversal, Ratiba) whose outcome is unknown. Run `transaction_status` first, and retry with the **same** OriginatorConversationID.
+- **Safe to retry** with exponential backoff and jitter: token requests, queries, and transient errors (5xx, 429, network) on those.
+- **Never auto-retry** a money-moving request (B2C, B2B, tax, reversal, Ratiba) whose outcome is unknown. A network error or a 5xx with no Daraja `errorCode` (502, 503, 504 from the gateway) counts as unknown: the request may have been processed. Run `transaction_status` first, and retry with the **same** OriginatorConversationID.
 
 ## MCP
 
