@@ -30,6 +30,7 @@ from rich.console import Console, Group
 from rich.json import JSON
 from rich.live import Live
 from rich.panel import Panel
+from rich.spinner import Spinner
 from rich.table import Table
 
 from . import cli, settings, ui
@@ -533,7 +534,6 @@ STK_STAGES = ("Sent to Safaricom", "Accepted by Daraja", "Customer enters PIN", 
 
 def _stk_screen(stage: int, elapsed: float, out: Any = None, phone: str = "", amount: int = 0) -> Panel:
     """The STK Push as four stages that light up as they happen. Stage 1 (accepted) is not paid."""
-    from rich.spinner import Spinner
 
     from . import server
 
@@ -602,6 +602,31 @@ def pay_stk(
     _show_outcome(out, as_json)
 
 
+WaitOpt = Annotated[bool, typer.Option("--wait", help="Wait for the final result (needs the callback receiver).")]
+TimeoutOpt = Annotated[int, typer.Option("--timeout", help="Seconds to wait, 10-300.")]
+
+
+async def _wait_live(coro, title: str, timeout: int):
+    """Spinner while a wait=True tool call runs; Ctrl+C stops waiting, never the request."""
+    started = time.monotonic()
+    task = asyncio.create_task(coro)
+    with Live(console=console, refresh_per_second=10) as live:
+        while not task.done():
+            grid = Table.grid(padding=(0, 2))
+            grid.add_row(Spinner("dots", style=ui.ORANGE), "Waiting for the result callback",
+                         f"[dim]{int(time.monotonic() - started)}s of up to {timeout}s[/]")
+            live.update(ui.panel(grid, title=title, subtitle="Ctrl+C stops waiting, not the request"))
+            await asyncio.sleep(0.1)
+        live.update("")
+    return task.result()
+
+
+def _run_waiting(coro, title: str, wait: bool, timeout: int, as_json: bool):
+    if wait and not as_json and console.is_terminal:
+        return _run_tool(_wait_live(coro, title, timeout), as_json)
+    return _run_tool(coro, as_json)
+
+
 @pay_app.command("b2c")
 def pay_b2c(
     phone: Annotated[str, typer.Argument(help="Recipient phone.")],
@@ -610,13 +635,16 @@ def pay_b2c(
     remarks: Annotated[str, typer.Option()] = "Payment",
     refund_of: Annotated[str | None, typer.Option(help="Original M-Pesa receipt, for a refund.")] = None,
     command: Annotated[str, typer.Option(help="BusinessPayment, SalaryPayment, PromotionPayment or BusinessPayToPochi.")] = "BusinessPayment",
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
     as_json: JsonOpt = False,
 ) -> None:
     """Pay a customer's M-Pesa wallet (B2C)."""
     from . import server
 
-    out = _run_tool(server.b2c_payment(phone, amount, remarks, key, command=command, refund_of=refund_of,
-                                       ctx=TerminalApproval()), as_json)
+    out = _run_waiting(server.b2c_payment(phone, amount, remarks, key, command=command, refund_of=refund_of,
+                                          wait=wait, timeout_s=timeout, ctx=TerminalApproval()),
+                       f"B2C · KES {amount:,} → {phone}", wait, timeout, as_json)
     _show_outcome(out, as_json)
 
 
@@ -627,13 +655,16 @@ def pay_b2b(
     account: Annotated[str, typer.Option(help="Account reference at the receiver.")],
     key: Annotated[str, typer.Option(help="Idempotency key, e.g. supplier-inv-778. Required.")],
     command: Annotated[str, typer.Option(help="BusinessPayBill or BusinessBuyGoods.")] = "BusinessPayBill",
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
     as_json: JsonOpt = False,
 ) -> None:
     """Pay another business (B2B)."""
     from . import server
 
-    out = _run_tool(server.b2b_payment(shortcode, amount, account, command=command, idempotency_key=key,
-                                       ctx=TerminalApproval()), as_json)
+    out = _run_waiting(server.b2b_payment(shortcode, amount, account, command=command, idempotency_key=key,
+                                          wait=wait, timeout_s=timeout, ctx=TerminalApproval()),
+                       f"B2B · KES {amount:,} → {shortcode}", wait, timeout, as_json)
     _show_outcome(out, as_json)
 
 
@@ -642,12 +673,16 @@ def pay_reverse(
     transaction_id: Annotated[str, typer.Argument(help="Original M-Pesa receipt, e.g. NLJ7RT61SV.")],
     amount: Annotated[int, typer.Argument(help="Whole shillings.")],
     reason: Annotated[str, typer.Option(help="Why it is being reversed.")],
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
     as_json: JsonOpt = False,
 ) -> None:
     """Reverse a payment received on your shortcode."""
     from . import server
 
-    out = _run_tool(server.reverse_transaction(transaction_id, amount, reason, ctx=TerminalApproval()), as_json)
+    out = _run_waiting(server.reverse_transaction(transaction_id, amount, reason, wait=wait, timeout_s=timeout,
+                                                  ctx=TerminalApproval()),
+                       f"Reversal · {transaction_id}", wait, timeout, as_json)
     _show_outcome(out, as_json)
 
 
@@ -726,11 +761,43 @@ def history(
 
 
 @app.command(rich_help_panel="Look up")
-def balance(as_json: JsonOpt = False) -> None:
-    """Ask for your shortcode balances (they arrive by callback; read them with `mpesa result`)."""
+def balance(wait: WaitOpt = False, timeout: TimeoutOpt = 90, as_json: JsonOpt = False) -> None:
+    """Ask for your shortcode balances (they arrive by callback: use --wait, or read them with `mpesa result`)."""
     from . import server
 
-    _show_outcome(_run_tool(server.account_balance(), as_json), as_json)
+    _show_outcome(_run_waiting(server.account_balance(wait=wait, timeout_s=timeout), "Account balance",
+                               wait, timeout, as_json), as_json)
+
+
+RECEIPT = re.compile(r"[A-Z0-9]{10}")
+
+
+def check_target(id: str) -> dict[str, str]:
+    """transaction_status arguments for a local key, an M-Pesa receipt or an OriginatorConversationID."""
+    from . import server
+
+    rec = server.state().get_request(id)
+    ocid = rec and (rec.response.get("_ids") or {}).get("originator_conversation_id")
+    if ocid:
+        return {"original_conversation_id": ocid}
+    if RECEIPT.fullmatch(id):
+        return {"transaction_id": id}
+    return {"original_conversation_id": id}
+
+
+@app.command(rich_help_panel="Look up")
+def check(
+    id: Annotated[str, typer.Argument(help="M-Pesa receipt, OriginatorConversationID or local idempotency key.")],
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
+    as_json: JsonOpt = False,
+) -> None:
+    """Ask M-Pesa for a transaction's final state (Transaction Status)."""
+    from . import server
+
+    out = _run_waiting(server.transaction_status(**check_target(id), wait=wait, timeout_s=timeout),
+                       f"Transaction status · {id}", wait, timeout, as_json)
+    _show_outcome(out, as_json)
 
 
 @app.command(rich_help_panel="Look up")

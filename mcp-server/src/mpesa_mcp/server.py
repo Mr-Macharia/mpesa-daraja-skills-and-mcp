@@ -18,6 +18,7 @@ import asyncio
 import base64
 import functools
 import inspect
+import logging
 import os
 import re
 import time
@@ -38,6 +39,8 @@ from pydantic import BaseModel, ConfigDict
 from . import helpers, settings, validation
 from .client import Config, DarajaClient, DarajaError
 from .store import ACCEPTED, FAILED, OPEN_STATUSES, SENDING, SUCCESS, UNKNOWN, RequestRecord, Store
+
+log = logging.getLogger("mpesa_mcp.server")
 
 settings.load()
 
@@ -65,6 +68,15 @@ STK_WAIT_MAX_S = 300
 STK_POLL_S = 2.0
 STK_QUERY_AFTER_S = 20.0
 STK_QUERY_EVERY_S = 15.0
+
+# wait=True pacing for Result-callback APIs (B2C, B2B, reversal, balance, status). One Transaction
+# Status query is sent after WAIT_FALLBACK_AFTER_S if no callback has arrived (payouts only).
+WAIT_DEFAULT_S = 90
+WAIT_POLL_S = 2.0
+WAIT_FALLBACK_AFTER_S = 30.0
+# Transaction Status `TransactionStatus` values that settle the original request.
+STATUS_SETTLED = {"Completed": SUCCESS, "Failed": FAILED, "Declined": FAILED, "Cancelled": FAILED,
+                  "Expired": FAILED}
 
 # Failures the agent can act on. The SDK hides other exceptions' text from the
 # client, so these are re-raised as ToolError to keep their message visible.
@@ -390,6 +402,69 @@ async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
     stored = {**resp, "_ids": ids} if isinstance(resp, dict) else {"response": resp, "_ids": ids}
     st.save_request(key, kind, status, stored, list(ids.values()))
     return _outcome(key, kind, status, ids, resp)
+
+
+def _require_receiver(c: DarajaClient, *explicit_urls: str | None) -> None:
+    """wait=True reads callbacks from the built-in receiver, so they must be routed to it."""
+    if not c.config.callback_base_url or any(explicit_urls):
+        raise ValueError("wait=True needs the built-in callback receiver: set DARAJA_CALLBACK_BASE_URL "
+                         "(or run `mpesa dev`) and don't pass result_url/timeout_url.")
+
+
+def _status_verdict(parsed: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """Map a Transaction Status Result onto the original request, or None if it doesn't settle it."""
+    if not parsed.get("success"):
+        return None  # the query itself failed (e.g. not found yet): original stays open
+    params = parsed.get("parameters") or {}
+    status = STATUS_SETTLED.get(str(params.get("TransactionStatus") or ""))
+    if not status:
+        return None
+    return status, {**parsed, "receipt": params.get("ReceiptNo") or parsed.get("transaction_id"),
+                    "note": f"From Transaction Status: {params.get('TransactionStatus')}"}
+
+
+async def _wait_for(sent: Outcome, timeout_s: int, query_status: bool) -> Outcome:
+    """Wait for the Result callback of an ACCEPTED request; never resends it.
+
+    With query_status, one Transaction Status query by OriginatorConversationID runs after
+    WAIT_FALLBACK_AFTER_S. At the deadline the request becomes UNKNOWN, never FAILED.
+    """
+    st = state()
+    rec = st.get_request(sent.idempotency_key or "") if sent.idempotency_key else None
+    if sent.status != ACCEPTED or not rec:
+        return sent
+    ids = [rec.key, *rec.ids]
+    ocid = (rec.response.get("_ids") or {}).get("originator_conversation_id")
+    started = time.monotonic()
+    deadline = started + min(max(timeout_s, 10), STK_WAIT_MAX_S)
+    fallback_at = started + WAIT_FALLBACK_AFTER_S if query_status and ocid else None
+    status_ids: list[str] = []
+    while time.monotonic() < deadline:
+        if st.latest_result(ids):
+            break
+        if fallback_at is not None and time.monotonic() >= fallback_at:
+            fallback_at = None
+            try:
+                q = await transaction_status(original_conversation_id=ocid)
+                status_ids = [*q.ids.values(), q.idempotency_key or ""] if q.status == ACCEPTED else []
+            except EXPECTED_ERRORS as exc:
+                log.warning("status fallback for %s failed: %s", rec.key, exc)
+        if status_ids:
+            found = st.latest_result(status_ids)
+            verdict = found and _status_verdict(found[1])
+            if verdict:
+                st.add_result(ids, *verdict)
+                break
+        await asyncio.sleep(WAIT_POLL_S)
+    rec = st.get_request(rec.key) or rec
+    timed_out = rec.status == ACCEPTED and not st.latest_result(ids)
+    if timed_out:
+        st.save_request(rec.key, rec.kind, UNKNOWN, rec.response, rec.ids)
+        rec = st.get_request(rec.key) or rec
+    out = _record_outcome(rec, duplicate=sent.duplicate)
+    if timed_out:
+        out.message = "No callback yet. " + out.message
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -760,15 +835,20 @@ async def b2c_payment(
     result_url: str | None = None,
     timeout_url: str | None = None,
     refund_of: str | None = None,
+    wait: bool = False,
+    timeout_s: int = WAIT_DEFAULT_S,
     ctx: Context | None = None,
 ) -> Outcome:
     """Pay a customer wallet (or Pochi la Biashara with BusinessPayToPochi).
 
     idempotency_key is required (e.g. 'refund-order-1042'): repeating it never pays twice.
     For a refund, pass refund_of = the original M-Pesa receipt (e.g. 'NLJ7RT61SV').
+    wait=True waits up to timeout_s (max 300) for the final result instead of returning ACCEPTED.
     """
     c = client()
     _guard_money(c)
+    if wait:
+        _require_receiver(c, result_url, timeout_url)
     msisdn = helpers.normalize_phone(phone)
     what = f"Refund of {refund_of}" if refund_of else "Payout"
     await _guard_payout(ctx, idempotency_key, amount, msisdn, f"{what}: KES {amount:,} to {msisdn}")
@@ -788,8 +868,9 @@ async def b2c_payment(
         "ResultURL": c.config.callback(result_url, "/mpesa/b2c/result"),
         "Occassion": occasion[:100],  # Daraja's spelling
     }
-    return await _send_once("b2c", idempotency_key, lambda: _post(c, path, body),
+    sent = await _send_once("b2c", idempotency_key, lambda: _post(c, path, body),
                             {"originator_conversation_id": ocid})
+    return await _wait_for(sent, timeout_s, query_status=True) if wait else sent
 
 
 @tool(MOVES_MONEY, "payouts")
@@ -804,12 +885,15 @@ async def b2b_payment(
     party_a: str | None = None,
     result_url: str | None = None,
     timeout_url: str | None = None,
+    wait: bool = False,
+    timeout_s: int = WAIT_DEFAULT_S,
     ctx: Context | None = None,
 ) -> Outcome:
     """Pay a business: BusinessPayBill (Paybill + account), BusinessBuyGoods (Till), BusinessPayToBulk
     (B2C utility top-up) or PayTaxToKRA (receiver 572572, account_reference = KRA PRN).
 
     idempotency_key is required except for PayTaxToKRA, where the PRN is the key.
+    wait=True waits up to timeout_s (max 300) for the final result instead of returning ACCEPTED.
     """
     if command == "PayTaxToKRA":
         path, receiver_shortcode = "/mpesa/b2b/v1/remittax", "572572"
@@ -820,6 +904,8 @@ async def b2b_payment(
             raise ValueError("idempotency_key is required for B2B payments (e.g. 'supplier-inv-778')")
     c = client()
     _guard_money(c)
+    if wait:
+        _require_receiver(c, result_url, timeout_url)
     await _guard_payout(ctx, idempotency_key, amount, receiver_shortcode,
                         f"Payment: KES {amount:,} to {receiver_shortcode} ({account_reference})")
     name, cred = _initiator(c)
@@ -839,8 +925,9 @@ async def b2b_payment(
     }
     if requester_phone:
         body["Requester"] = helpers.normalize_phone(requester_phone)
-    return await _send_once("tax" if command == "PayTaxToKRA" else "b2b", idempotency_key,
+    sent = await _send_once("tax" if command == "PayTaxToKRA" else "b2b", idempotency_key,
                             lambda: _post(c, path, body))
+    return await _wait_for(sent, timeout_s, query_status=True) if wait else sent
 
 
 @tool(MOVES_MONEY, "payouts")
@@ -883,12 +970,17 @@ async def transaction_status(
     party_a: str | None = None,
     result_url: str | None = None,
     timeout_url: str | None = None,
+    wait: bool = False,
+    timeout_s: int = WAIT_DEFAULT_S,
 ) -> Outcome:
     """Ask M-Pesa for the final state of a transaction by receipt or OriginatorConversationID.
-    The answer arrives on the ResultURL; read it with mpesa_get_result using the returned ID."""
+    The answer arrives on the ResultURL; read it with mpesa_get_result using the returned ID,
+    or pass wait=True to wait up to timeout_s (max 300) for it."""
     if not (transaction_id or original_conversation_id):
         raise ValueError("Provide transaction_id or original_conversation_id")
     c = client()
+    if wait:
+        _require_receiver(c, result_url, timeout_url)
     name, cred = _initiator(c)
     resp = await _post(c, "/mpesa/transactionstatus/v1/query", {
         "Initiator": name,
@@ -905,16 +997,21 @@ async def transaction_status(
     })
     key = f"status:{uuid.uuid4()}"
     ids = _ids_from(resp)
-    state().save_request(key, "status", _ack_status(resp), resp, list(ids.values()))
-    return _outcome(key, "status", _ack_status(resp), ids, resp)
+    state().save_request(key, "status", _ack_status(resp), {**resp, "_ids": ids}, list(ids.values()))
+    sent = _outcome(key, "status", _ack_status(resp), ids, resp)
+    return await _wait_for(sent, timeout_s, query_status=False) if wait else sent
 
 
 @tool(QUERY, "ops")
 async def account_balance(
-    party_a: str | None = None, result_url: str | None = None, timeout_url: str | None = None
+    party_a: str | None = None, result_url: str | None = None, timeout_url: str | None = None,
+    wait: bool = False, timeout_s: int = WAIT_DEFAULT_S,
 ) -> Outcome:
-    """Request shortcode balances. The parsed balances arrive via mpesa_get_result using the returned ID."""
+    """Request shortcode balances. The parsed balances arrive via mpesa_get_result using the returned ID,
+    or pass wait=True to wait up to timeout_s (max 300) for them."""
     c = client()
+    if wait:
+        _require_receiver(c, result_url, timeout_url)
     name, cred = _initiator(c)
     resp = await _post(c, "/mpesa/accountbalance/v1/query", {
         "Initiator": name,
@@ -928,8 +1025,9 @@ async def account_balance(
     })
     key = f"balance:{uuid.uuid4()}"
     ids = _ids_from(resp)
-    state().save_request(key, "balance", _ack_status(resp), resp, list(ids.values()))
-    return _outcome(key, "balance", _ack_status(resp), ids, resp)
+    state().save_request(key, "balance", _ack_status(resp), {**resp, "_ids": ids}, list(ids.values()))
+    sent = _outcome(key, "balance", _ack_status(resp), ids, resp)
+    return await _wait_for(sent, timeout_s, query_status=False) if wait else sent
 
 
 @tool(MOVES_MONEY, "ops")
@@ -940,15 +1038,19 @@ async def reverse_transaction(
     receiver_shortcode: str | None = None,
     result_url: str | None = None,
     timeout_url: str | None = None,
+    wait: bool = False,
+    timeout_s: int = WAIT_DEFAULT_S,
     ctx: Context | None = None,
 ) -> Outcome:
     """Reverse a C2B payment received on your shortcode (needs a human-approved reason).
 
     transaction_id is the original M-Pesa receipt. One reversal per transaction_id: repeats return
-    the stored request.
+    the stored request. wait=True waits up to timeout_s (max 300) for the final result.
     """
     c = client()
     _guard_money(c)
+    if wait:
+        _require_receiver(c, result_url, timeout_url)
     await _guard_payout(ctx, f"reversal:{transaction_id}", amount, None,
                         f"Reversal of {transaction_id}: KES {amount:,}")
     name, cred = _initiator(c)
@@ -964,8 +1066,9 @@ async def reverse_transaction(
         "QueueTimeOutURL": c.config.callback(timeout_url, "/mpesa/reversal/timeout"),
         "Remarks": remarks[:100],
     }
-    return await _send_once("reversal", f"reversal:{transaction_id}",
+    sent = await _send_once("reversal", f"reversal:{transaction_id}",
                             lambda: _post(c, "/mpesa/reversal/v1/request", body))
+    return await _wait_for(sent, timeout_s, query_status=True) if wait else sent
 
 
 # --------------------------------------------------------------------------- #

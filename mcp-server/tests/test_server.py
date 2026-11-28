@@ -28,6 +28,8 @@ def fresh_state(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "STK_POLL_S", 0.01)
     monkeypatch.setattr(server, "STK_QUERY_AFTER_S", 0.05)
     monkeypatch.setattr(server, "STK_QUERY_EVERY_S", 0.05)
+    monkeypatch.setattr(server, "WAIT_POLL_S", 0.01)
+    monkeypatch.setattr(server, "WAIT_FALLBACK_AFTER_S", 0.05)
 
 
 @pytest.fixture
@@ -594,3 +596,105 @@ def test_parse_time():
     assert server.parse_time("7d", now) == now.timestamp() - 7 * 86400
     assert server.parse_time("2026-11-01") == datetime(2026, 11, 1, tzinfo=helpers.EAT).timestamp()
     assert server.parse_time("1000") == 1000.0 and server.parse_time(None) is None
+
+
+# --------------------------------------------------------------------------- wait=True
+
+B2C_ACK = {"ConversationID": "AG_1", "OriginatorConversationID": "oc-1", "ResponseCode": "0"}
+STATUS_ACK = {"ConversationID": "AG_S", "OriginatorConversationID": "oc-s", "ResponseCode": "0"}
+
+
+def result_cb(code=0, conv="AG_1", ocid="oc-1", params=None):
+    items = [{"Key": k, "Value": v} for k, v in (params or {}).items()]
+    return {"Result": {"ResultType": 0, "ResultCode": code, "ResultDesc": "x", "OriginatorConversationID": ocid,
+                       "ConversationID": conv, "TransactionID": "TX1", "ResultParameters": {"ResultParameter": items}}}
+
+
+def deliver_later(path, payload, delay=0.03):
+    async def go():
+        await asyncio.sleep(delay)
+        from mpesa_mcp.receiver import record_callback
+        record_callback(server.state(), path, payload)
+    return asyncio.create_task(go())
+
+
+async def test_b2c_wait_callback_in_time(daraja):
+    daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    task = deliver_later("/mpesa/b2c/result", result_cb(0), delay=0.01)
+    out = await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-1", wait=True)
+    await task
+    assert out.status == "SUCCESS" and not status.called
+
+
+async def test_b2c_wait_falls_back_to_status(daraja):
+    daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    task = deliver_later("/mpesa/status/result",
+                         result_cb(0, "AG_S", "oc-s", {"TransactionStatus": "Completed", "ReceiptNo": "RCPT1"}),
+                         delay=0.1)
+    out = await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-2", wait=True)
+    await task
+    assert out.status == "SUCCESS" and out.receipt == "RCPT1"
+    assert body(status)["OriginalConversationID"] == out.ids["originator_conversation_id"]
+    assert server.state().get_request("w-2").status == "SUCCESS"
+
+
+async def test_b2c_wait_times_out_unknown(daraja, monkeypatch):
+    monkeypatch.setattr(server, "STK_WAIT_MAX_S", 0.2)
+    pay = daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    out = await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-3", wait=True)
+    assert out.status == "UNKNOWN" and out.message.startswith("No callback yet")
+    assert pay.call_count == 1 and status.call_count == 1  # one fallback query, never a resend
+    assert server.state().get_request("w-3").status == "UNKNOWN"
+
+
+async def test_status_result_not_found_keeps_payout_open(daraja, monkeypatch):
+    monkeypatch.setattr(server, "STK_WAIT_MAX_S", 0.3)
+    daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    task = deliver_later("/mpesa/status/result", result_cb(2001, "AG_S", "oc-s"), delay=0.1)
+    out = await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-4", wait=True)
+    await task
+    assert out.status == "UNKNOWN"
+
+
+async def test_wait_needs_receiver(daraja, monkeypatch):
+    c = make_client()
+    c.config.callback_base_url = None
+    monkeypatch.setattr(server, "_client", c)
+    pay = daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    with pytest.raises(ValueError, match="DARAJA_CALLBACK_BASE_URL"):
+        await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-5", wait=True,
+                                 result_url="https://x.example/r")
+    with pytest.raises(ValueError, match="mpesa dev"):
+        await server.account_balance(wait=True)
+    assert not pay.called and server.state().get_request("w-5") is None
+
+
+async def test_duplicate_key_wait_does_not_resend(daraja):
+    pay = daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-6")
+    task = deliver_later("/mpesa/b2c/result", result_cb(1), delay=0.01)
+    out = await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-6", wait=True)
+    await task
+    assert out.status == "FAILED" and out.duplicate and pay.call_count == 1
+
+
+async def test_balance_wait_gets_balances(daraja, monkeypatch):
+    daraja.post("/mpesa/accountbalance/v1/query").respond(200, json=STATUS_ACK)
+    status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    task = deliver_later("/mpesa/balance/result",
+                         result_cb(0, "AG_S", "oc-s", {"AccountBalance": "Working Account|KES|10.00|10.00|0|0"}))
+    out = await server.account_balance(wait=True)
+    await task
+    assert out.status == "SUCCESS" and not status.called
+
+
+async def test_balance_wait_times_out_without_fallback(daraja, monkeypatch):
+    monkeypatch.setattr(server, "STK_WAIT_MAX_S", 0.15)
+    daraja.post("/mpesa/accountbalance/v1/query").respond(200, json=STATUS_ACK)
+    status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    out = await server.account_balance(wait=True)
+    assert out.status == "UNKNOWN" and "No callback yet" in out.message and not status.called

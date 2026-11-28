@@ -124,8 +124,9 @@ mpesa dev                  # callback receiver + tunnel (cloudflared or ngrok) +
 mpesa serve [--http]       # the MCP server: stdio for local agents, HTTP for remote ones
 mpesa up --domain pay.example.com   # self-host with Docker and automatic HTTPS
 mpesa pay stk 0712345678 10 --ref order-42     # waits for the PIN and shows the outcome
-mpesa pay b2c 0712345678 500 --key refund-42 --refund-of NLJ7RT61SV
-mpesa result <id>   ·   mpesa balance   ·   mpesa explain 1032
+mpesa pay b2c 0712345678 500 --key refund-42 --refund-of NLJ7RT61SV [--wait]
+mpesa check NLJ7RT61SV --wait   # Transaction Status by receipt, OriginatorConversationID or key
+mpesa result <id>   ·   mpesa balance --wait   ·   mpesa explain 1032
 mpesa history --since 7d [--status FAILED] [--csv > history.csv]   # phones masked unless --full
 mpesa skills install       # copy the Agent Skills into Claude Code, Codex, Cursor, …
 mpesa upgrade

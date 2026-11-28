@@ -32,6 +32,12 @@ const TOKEN_SAFETY_MARGIN_MS = 60_000;
 // The PIN prompt lives ~60s; queries start after 20s because Daraja answers "still processing" before that.
 const STK_WAIT_DEFAULT_S = 90;
 const STK_WAIT_MAX_S = 300;
+// Transaction Status `TransactionStatus` values that settle the original request.
+const STATUS_SETTLED: Record<string, Status> = { Completed: "SUCCESS", Failed: "FAILED", Declined: "FAILED",
+  Cancelled: "FAILED", Expired: "FAILED" };
+
+/** wait: true waits up to timeoutS (10-300, default 90) for the Result callback instead of returning ACCEPTED. */
+export interface WaitArgs { wait?: boolean; timeoutS?: number }
 
 export interface DarajaOptions extends Partial<Guardrails> {
   consumerKey: string;
@@ -47,7 +53,7 @@ export interface DarajaOptions extends Partial<Guardrails> {
   fetch?: typeof fetch;
   timeoutMs?: number;
   /** STK wait pacing in milliseconds; defaults suit real Daraja. */
-  timing?: { pollMs?: number; queryAfterMs?: number; queryEveryMs?: number };
+  timing?: { pollMs?: number; queryAfterMs?: number; queryEveryMs?: number; fallbackAfterMs?: number; maxWaitMs?: number };
 }
 
 /** Daraja answered with an HTTP error: the request was rejected, not processed. */
@@ -94,7 +100,7 @@ export interface StkPushArgs {
   idempotencyKey?: string;
 }
 
-export interface B2cArgs {
+export interface B2cArgs extends WaitArgs {
   phone: string;
   amount: number;
   remarks: string;
@@ -108,7 +114,7 @@ export interface B2cArgs {
   refundOf?: string;
 }
 
-export interface B2bArgs {
+export interface B2bArgs extends WaitArgs {
   receiverShortcode: string;
   amount: number;
   accountReference: string;
@@ -494,6 +500,57 @@ export class Daraja {
     return rec ? this.recordOutcome(rec, sent.duplicate) : sent;
   }
 
+  private requireReceiver(...explicitUrls: (string | undefined)[]) {
+    if (!this.opts.callbackBaseUrl || explicitUrls.some(Boolean)) {
+      throw new Error("wait: true needs callbacks fed to handleCallback: set callbackBaseUrl (DARAJA_CALLBACK_BASE_URL, " +
+        "or run `mpesa dev`) and don't pass resultUrl/timeoutUrl.");
+    }
+  }
+
+  /**
+   * Wait for the Result callback of an ACCEPTED request; never resends it. With queryStatus, one
+   * Transaction Status query by OriginatorConversationID runs after timing.fallbackAfterMs (30s).
+   * At the deadline the request becomes UNKNOWN, never FAILED.
+   */
+  async waitFor(sent: Outcome, timeoutS = STK_WAIT_DEFAULT_S, queryStatus = false): Promise<Outcome> {
+    let rec = sent.idempotency_key ? await this.store.getRequest(sent.idempotency_key) : undefined;
+    if (sent.status !== "ACCEPTED" || !rec) return sent;
+    const t = { pollMs: 2000, fallbackAfterMs: 30_000, maxWaitMs: STK_WAIT_MAX_S * 1000, ...this.opts.timing };
+    const ids = [rec.key, ...rec.ids];
+    const ocid = (rec.response._ids ?? {}).originator_conversation_id as string | undefined;
+    const started = Date.now();
+    const deadline = started + Math.min(Math.max(timeoutS, 10) * 1000, t.maxWaitMs);
+    let fallbackAt = queryStatus && ocid ? started + t.fallbackAfterMs : undefined;
+    let statusIds: string[] = [];
+    while (Date.now() < deadline) {
+      if (await this.store.latestResult(ids)) break;
+      if (fallbackAt !== undefined && Date.now() >= fallbackAt) {
+        fallbackAt = undefined;
+        try {
+          const q = await this.transactionStatus({ originalConversationId: ocid });
+          if (q.status === "ACCEPTED") statusIds = [...Object.values(q.ids), q.idempotency_key ?? ""].filter(Boolean);
+        } catch { /* the query failing leaves the payout open; it ends UNKNOWN */ }
+      }
+      if (statusIds.length) {
+        const found = await this.store.latestResult(statusIds);
+        const verdict = found && statusVerdict(found.parsed);
+        if (verdict) {
+          await this.store.addResult(ids, verdict[0], verdict[1]);
+          break;
+        }
+      }
+      await sleep(t.pollMs);
+    }
+    rec = (await this.store.getRequest(rec.key)) ?? rec;
+    const timedOut = rec.status === "ACCEPTED" && !(await this.store.latestResult(ids));
+    if (timedOut) {
+      await this.store.saveRequest({ ...rec, status: "UNKNOWN" });
+      rec = (await this.store.getRequest(rec.key)) ?? rec;
+    }
+    const out = await this.recordOutcome(rec, sent.duplicate);
+    return timedOut ? { ...out, message: `No callback yet. ${out.message}` } : out;
+  }
+
   /** Final status of an STK Push. ACCEPTED means Safaricom is still processing it. */
   async stkQuery(checkoutRequestId: string): Promise<Outcome> {
     const ids = { checkout_request_id: checkoutRequestId };
@@ -534,6 +591,7 @@ export class Daraja {
   /** Pay a customer wallet (or Pochi la Biashara). Repeating idempotencyKey never pays twice. */
   async b2cPayment(a: B2cArgs): Promise<Outcome> {
     guardMoney(this.guardrails);
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     if (!a.idempotencyKey) throw new Error("idempotencyKey is required for B2C (e.g. 'refund-order-1042')");
     const msisdn = normalizePhone(a.phone);
     const what = a.refundOf ? `Refund of ${a.refundOf}` : "Payout";
@@ -556,7 +614,8 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/b2c/result"),
       Occassion: (a.occasion ?? "").slice(0, 100), // Daraja's spelling
     };
-    return this.sendOnce("b2c", a.idempotencyKey, () => this.post(path, body), { originator_conversation_id: ocid });
+    const sent = await this.sendOnce("b2c", a.idempotencyKey, () => this.post(path, body), { originator_conversation_id: ocid });
+    return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
 
   /** Pay a business: Paybill, Till, B2C utility top-up, or KRA tax (receiver 572572, accountReference = PRN). */
@@ -572,6 +631,7 @@ export class Daraja {
       throw new Error("idempotencyKey is required for B2B payments (e.g. 'supplier-inv-778')");
     }
     guardMoney(this.guardrails);
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     await guardPayout(this.guardrails, this.store, key, a.amount, receiver,
       `Payment: KES ${a.amount.toLocaleString("en-KE")} to ${receiver} (${a.accountReference})`);
     const [name, cred] = this.initiator();
@@ -590,24 +650,27 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/b2b/result"),
     };
     if (a.requesterPhone) body.Requester = normalizePhone(a.requesterPhone);
-    return this.sendOnce(command === "PayTaxToKRA" ? "tax" : "b2b", key, () => this.post(path, body));
+    const sent = await this.sendOnce(command === "PayTaxToKRA" ? "tax" : "b2b", key, () => this.post(path, body));
+    return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
 
   // ---------------------------------------------------------------- ops
 
-  private async queued(kind: string, path: string, body: Record<string, any>): Promise<Outcome> {
+  private async queued(kind: string, path: string, body: Record<string, any>, w: WaitArgs = {}): Promise<Outcome> {
     const resp = await this.post(path, body);
     const key = `${kind}:${randomUUID()}`;
     const ids = idsFrom(resp);
     const status = ackStatus(resp);
-    await this.store.saveRequest({ key, kind, status, response: resp, ids: Object.values(ids) });
-    return outcome(key, kind, status, ids, resp);
+    await this.store.saveRequest({ key, kind, status, response: { ...resp, _ids: ids }, ids: Object.values(ids) });
+    const sent = outcome(key, kind, status, ids, resp);
+    return w.wait ? this.waitFor(sent, w.timeoutS) : sent;
   }
 
   /** Ask M-Pesa for the final state of a transaction. The answer arrives on the ResultURL. */
   async transactionStatus(a: { transactionId?: string; originalConversationId?: string; identifierType?: "1" | "2" | "4";
-    partyA?: string; resultUrl?: string; timeoutUrl?: string }): Promise<Outcome> {
+    partyA?: string; resultUrl?: string; timeoutUrl?: string } & WaitArgs): Promise<Outcome> {
     if (!a.transactionId && !a.originalConversationId) throw new Error("Provide transactionId or originalConversationId");
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     const [name, cred] = this.initiator();
     return this.queued("status", "/mpesa/transactionstatus/v1/query", {
       Initiator: name, SecurityCredential: cred, CommandID: "TransactionStatusQuery",
@@ -616,24 +679,26 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/status/result"),
       QueueTimeOutURL: this.callback(a.timeoutUrl, "/mpesa/status/timeout"),
       Remarks: "Status check", Occasion: "",
-    });
+    }, a);
   }
 
   /** Request shortcode balances. Parsed balances arrive via handleCallback, then getResult. */
-  async accountBalance(a: { partyA?: string; resultUrl?: string; timeoutUrl?: string } = {}): Promise<Outcome> {
+  async accountBalance(a: { partyA?: string; resultUrl?: string; timeoutUrl?: string } & WaitArgs = {}): Promise<Outcome> {
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     const [name, cred] = this.initiator();
     return this.queued("balance", "/mpesa/accountbalance/v1/query", {
       Initiator: name, SecurityCredential: cred, CommandID: "AccountBalance",
       PartyA: a.partyA ?? this.opts.shortcode, IdentifierType: "4", Remarks: "Balance check",
       ResultURL: this.callback(a.resultUrl, "/mpesa/balance/result"),
       QueueTimeOutURL: this.callback(a.timeoutUrl, "/mpesa/balance/timeout"),
-    });
+    }, a);
   }
 
   /** Reverse a whole C2B payment. One reversal per transactionId: repeats return the stored request. */
   async reverseTransaction(a: { transactionId: string; amount: number; remarks: string; receiverShortcode?: string;
-    resultUrl?: string; timeoutUrl?: string }): Promise<Outcome> {
+    resultUrl?: string; timeoutUrl?: string } & WaitArgs): Promise<Outcome> {
     guardMoney(this.guardrails);
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     const key = `reversal:${a.transactionId}`;
     await guardPayout(this.guardrails, this.store, key, a.amount, null,
       `Reversal of ${a.transactionId}: KES ${a.amount.toLocaleString("en-KE")}`);
@@ -646,8 +711,19 @@ export class Daraja {
       QueueTimeOutURL: this.callback(a.timeoutUrl, "/mpesa/reversal/timeout"),
       Remarks: a.remarks.slice(0, 100),
     };
-    return this.sendOnce("reversal", key, () => this.post("/mpesa/reversal/v1/request", body));
+    const sent = await this.sendOnce("reversal", key, () => this.post("/mpesa/reversal/v1/request", body));
+    return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
+}
+
+/** Map a Transaction Status Result onto the original request, or undefined if it doesn't settle it. */
+function statusVerdict(parsed: Parsed): [Status, Parsed] | undefined {
+  if (!parsed.success) return undefined; // the query itself failed (e.g. not found yet)
+  const params = (parsed.parameters ?? {}) as Record<string, any>;
+  const status = STATUS_SETTLED[String(params.TransactionStatus ?? "")];
+  if (!status) return undefined;
+  return [status, { ...parsed, receipt: params.ReceiptNo ?? parsed.transaction_id,
+    note: `From Transaction Status: ${params.TransactionStatus}` }];
 }
 
 export type { Approver };

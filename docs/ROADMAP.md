@@ -40,8 +40,8 @@ Done when: `twine check`, `npm pack --dry-run` and the packaging tests pass, and
 Done when: tests cover the filters and the export, and the tool appears in read-only mode.
 
 ### 5. Waiting for results that arrive later
-- `--wait` on `mpesa balance`, `mpesa pay b2c`, `mpesa pay b2b`, `mpesa pay reverse` and a new `mpesa status`.
-- A `wait` option on the matching MCP tools and Node methods. When the wait ends with no callback, it falls back to Transaction Status.
+- `--wait` on `mpesa balance`, `mpesa pay b2c`, `mpesa pay b2b`, `mpesa pay reverse` and a new `mpesa check <receipt|id>` (Transaction Status; `mpesa status` stays the setup view).
+- A `wait` option on the matching MCP tools and Node methods. For payouts and reversals with no callback after 30s, it asks Transaction Status once. Balance has no fallback. A wait that ends with no answer is `UNKNOWN`, never `FAILED`.
 
 Done when: tests cover a callback arriving in time, no callback with the status fallback, and the timeout.
 

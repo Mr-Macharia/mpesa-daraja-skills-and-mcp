@@ -260,3 +260,35 @@ def test_history_empty_and_errors():
     assert run("history", "--csv").output.strip() == ",".join(commands.HISTORY_CSV)
     assert run("history", "--since", "someday").exit_code == 1
     assert run("history", "--json", "--csv").exit_code == 1
+
+
+def test_help_lists_check():
+    assert "check" in run("--help").output
+
+
+def test_check_routes_receipt_ocid_and_key(isolated):
+    assert commands.check_target("NLJ7RT61SV") == {"transaction_id": "NLJ7RT61SV"}
+    assert commands.check_target("AG_20240101_abc") == {"original_conversation_id": "AG_20240101_abc"}
+    server.state().save_request("refund-9", "b2c", "ACCEPTED", {"_ids": {"originator_conversation_id": "oc-9"}},
+                                ["oc-9"])
+    assert commands.check_target("refund-9") == {"original_conversation_id": "oc-9"}
+
+
+def test_check_wait_json(isolated, monkeypatch):
+    monkeypatch.setattr(server, "WAIT_POLL_S", 0.01)
+    monkeypatch.setattr(server, "STK_WAIT_MAX_S", 0.15)
+    route = isolated.post("/mpesa/transactionstatus/v1/query").respond(
+        200, json={"ConversationID": "AG_S", "OriginatorConversationID": "oc-s", "ResponseCode": "0"})
+    res = run("check", "NLJ7RT61SV", "--wait", "--json")
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)["status"] == "UNKNOWN"
+    assert json.loads(route.calls.last.request.content)["TransactionID"] == "NLJ7RT61SV"
+
+
+def test_balance_wait_without_receiver_fails(isolated, monkeypatch):
+    c = make_client()
+    c.config.callback_base_url = None
+    monkeypatch.setattr(server, "_client", c)
+    route = isolated.post("/mpesa/accountbalance/v1/query").respond(200, json={"ResponseCode": "0"})
+    res = run("balance", "--wait")
+    assert res.exit_code != 0 and "DARAJA_CALLBACK_BASE_URL" in res.output and not route.called

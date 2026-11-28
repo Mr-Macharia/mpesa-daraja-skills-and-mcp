@@ -5,7 +5,7 @@ description: Uses Safaricom Daraja's Transaction Status, Transaction Reversal an
 
 # Transaction Status, Reversal and Account Balance
 
-All three APIs use the initiator and `SecurityCredential` (see `daraja-credentials-security`). Each answers with a sync acknowledgment, then posts a `Result` to `ResultURL` (or to `QueueTimeOutURL` on a timeout). Parse it with `python scripts/parse_callback.py`.
+All three APIs use the initiator and `SecurityCredential` (see `daraja-credentials-security`). Each answers with a sync acknowledgment, then posts a `Result` to `ResultURL` (or to `QueueTimeOutURL` on a timeout). Parse it with `python scripts/parse_callback.py`. With the MCP server, `wait=True` on `mpesa_transaction_status`, `mpesa_account_balance` and `mpesa_reverse_transaction` (or `mpesa check|balance|pay reverse --wait`) waits for that Result; no answer in time is `UNKNOWN`.
 
 ## Transaction Status
 

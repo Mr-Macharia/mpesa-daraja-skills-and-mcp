@@ -302,3 +302,55 @@ test("listRequests needs a store that has it", async () => {
   const d = client(fake({}), { store: Object.assign(Object.create(store), { listRequests: undefined }) });
   await assert.rejects(d.listRequests(), /no listRequests/);
 });
+
+const STATUS_ACK = { ConversationID: "AG_S", OriginatorConversationID: "oc-s", ResponseCode: "0" };
+const resultCb = (code: number, conv: string, ocid: string, params: Record<string, unknown> = {}) => ({ Result: {
+  ResultType: 0, ResultCode: code, ResultDesc: "x", OriginatorConversationID: ocid, ConversationID: conv, TransactionID: "TX1",
+  ResultParameters: { ResultParameter: Object.entries(params).map(([Key, Value]) => ({ Key, Value })) } } });
+const waitTiming = { timing: { pollMs: 5, fallbackAfterMs: 30 } };
+const b2c = (key: string, extra = {}) => ({ phone: "0712345678", amount: 100, remarks: "x", idempotencyKey: key, wait: true, ...extra });
+
+test("b2cPayment wait: a callback in time is final, with no status query", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK], "/mpesa/transactionstatus/v1/query": () => [200, STATUS_ACK] });
+  const d = client(f, { timing: { pollMs: 5, fallbackAfterMs: 5000 } });
+  setTimeout(() => d.handleCallback(resultCb(0, "AG_1", "oc")), 10);
+  const out = await d.b2cPayment(b2c("w-1"));
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query").length, 0);
+});
+
+test("b2cPayment wait: no callback, the Transaction Status fallback settles it", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK], "/mpesa/transactionstatus/v1/query": () => [200, STATUS_ACK] });
+  const d = client(f, waitTiming);
+  setTimeout(() => d.handleCallback(resultCb(0, "AG_S", "oc-s", { TransactionStatus: "Completed", ReceiptNo: "RCPT1" })), 80);
+  const out = await d.b2cPayment(b2c("w-2"));
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(out.receipt, "RCPT1");
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query")[0].body.OriginalConversationID, out.ids.originator_conversation_id);
+});
+
+test("b2cPayment wait: a timeout is UNKNOWN, never FAILED, and never resends", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK], "/mpesa/transactionstatus/v1/query": () => [200, STATUS_ACK] });
+  const d = client(f, { timing: { ...waitTiming.timing, maxWaitMs: 150 } });
+  const out = await d.b2cPayment(b2c("w-3"));
+  assert.equal(out.status, "UNKNOWN");
+  assert.match(out.message, /^No callback yet/);
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 1);
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query").length, 1);
+});
+
+test("wait needs callbacks routed to handleCallback", async () => {
+  const f = fake({ "/mpesa/accountbalance/v1/query": () => [200, STATUS_ACK] });
+  const d = client(f, { callbackBaseUrl: undefined });
+  await assert.rejects(d.accountBalance({ wait: true }), /callbackBaseUrl/);
+  await assert.rejects(client(f).b2cPayment(b2c("w-4", { resultUrl: "https://x.example/r" })), /mpesa dev/);
+  assert.equal(f.calls.filter((c) => c.path !== "/oauth/v1/generate").length, 0);
+});
+
+test("accountBalance wait returns the balances from the callback", async () => {
+  const f = fake({ "/mpesa/accountbalance/v1/query": () => [200, STATUS_ACK] });
+  const d = client(f, waitTiming);
+  setTimeout(() => d.handleCallback(resultCb(0, "AG_S", "oc-s", { AccountBalance: "Working Account|KES|10.00|10.00|0|0" })), 10);
+  const out = await d.accountBalance({ wait: true });
+  assert.equal(out.status, "SUCCESS");
+});
