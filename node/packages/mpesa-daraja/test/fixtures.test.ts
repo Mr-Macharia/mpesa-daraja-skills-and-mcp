@@ -1,10 +1,10 @@
 // The shared fixtures in shared/fixtures/: the Python package runs the same cases.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import {
-  correlationIds, explainCode, guardMoney, guardPayout, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
+  correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
   stkPassword, timestamp, validate, validateAmount,
 } from "../src/index.ts";
 
@@ -82,4 +82,30 @@ describe("guardrails", () => {
       }
     });
   }
+});
+
+describe("history", () => {
+  const data = load("history.json");
+  const seeded = async () => {
+    const store = new MemoryStore();
+    for (const r of data.requests) {
+      mock.timers.setTime(r.created_at * 1000);
+      if (r.status === "SENDING") await store.reserve(r.key, r.kind);
+      else await store.saveRequest({ key: r.key, kind: r.kind, status: r.status, response: {}, ids: [] });
+    }
+    return store;
+  };
+  beforeEach(() => mock.timers.enable({ apis: ["Date"] }));
+  afterEach(() => mock.timers.reset());
+  for (const c of data.cases) {
+    test(c.name, async () => {
+      const rows = await (await seeded()).listRequests(c.filter);
+      assert.deepEqual(rows.map((r) => r.key), c.keys);
+      for (const r of rows) assert.equal(r.status, data.reported_status[r.key]);
+    });
+  }
+  for (const bad of data.invalid_filters) {
+    test(`invalid ${JSON.stringify(bad)}`, async () => assert.rejects((await seeded()).listRequests(bad)));
+  }
+  for (const c of data.masking) test(`mask ${JSON.stringify(c.input)}`, () => assert.equal(maskPhone(c.input), c.masked));
 });

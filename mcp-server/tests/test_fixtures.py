@@ -98,3 +98,38 @@ async def test_guardrails(case, monkeypatch):
         assert case["contains"] in str(exc)
     finally:
         server.APPROVER.reset(token)
+
+
+HISTORY = load("history.json")
+
+
+def seeded_history(monkeypatch):
+    from mpesa_mcp import store as store_mod
+
+    st = Store(":memory:")
+    for r in HISTORY["requests"]:
+        monkeypatch.setattr(store_mod.time, "time", lambda t=r["created_at"]: t)
+        if r["status"] == "SENDING":
+            st.reserve(r["key"], r["kind"])
+        else:
+            st.save_request(r["key"], r["kind"], r["status"], {}, [])
+    monkeypatch.undo()
+    return st
+
+
+@named(HISTORY["cases"])
+def test_history_filters(case, monkeypatch):
+    rows = seeded_history(monkeypatch).list_requests(**case["filter"])
+    assert [r["key"] for r in rows] == case["keys"]
+    assert all(r["status"] == HISTORY["reported_status"][r["key"]] for r in rows)
+
+
+@pytest.mark.parametrize("bad", HISTORY["invalid_filters"], ids=str)
+def test_history_invalid_filters(bad, monkeypatch):
+    with pytest.raises(ValueError):
+        seeded_history(monkeypatch).list_requests(**bad)
+
+
+@pytest.mark.parametrize("case", HISTORY["masking"], ids=lambda c: repr(c["input"]))
+def test_mask_phone(case):
+    assert helpers.mask_phone(case["input"]) == case["masked"]

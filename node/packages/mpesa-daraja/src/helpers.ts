@@ -19,6 +19,13 @@ export function normalizePhone(raw: string | number): string {
   return "254" + match[1];
 }
 
+/** Hide the middle of a phone number for display: 254708374149 -> 2547****4149. */
+export function maskPhone(phone: string | number | null | undefined): string | null {
+  if (phone == null) return null;
+  const s = String(phone);
+  return s.length >= 9 ? `${s.slice(0, 4)}****${s.slice(-4)}` : "****";
+}
+
 /** YYYYMMDDHHmmss in EAT (UTC+3, no DST), as STK Push and Ratiba require. */
 export function timestamp(now: Date = new Date()): string {
   const eat = new Date(now.getTime() + 3 * 3600_000);

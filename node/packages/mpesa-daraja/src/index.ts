@@ -4,12 +4,12 @@ export { explainCode, RESULT_CODES } from "./codes.ts";
 export { GuardrailError, guardMoney, guardPayout } from "./guardrails.ts";
 export type { Approver, Guardrails } from "./guardrails.ts";
 export {
-  basicAuthHeader, correlationIds, normalizePhone, parseAccountBalance, parseCallback, securityCredential, stkPassword,
+  basicAuthHeader, correlationIds, maskPhone, normalizePhone, parseAccountBalance, parseCallback, securityCredential, stkPassword,
   timestamp, validateAmount,
 } from "./helpers.ts";
 export type { Parsed } from "./helpers.ts";
-export { MemoryStore, OPEN_STATUSES } from "./store.ts";
-export type { RequestRecord, Status, Store } from "./store.ts";
+export { checkFilter, MemoryStore, OPEN_STATUSES } from "./store.ts";
+export type { RequestFilter, RequestRecord, Status, Store } from "./store.ts";
 export { INSTRUCTIONS, mpesaTools } from "./tools.ts";
 export type { AgentTool, JsonSchema, ToolOptions } from "./tools.ts";
 export { REQUIRED, validate } from "./validation.ts";

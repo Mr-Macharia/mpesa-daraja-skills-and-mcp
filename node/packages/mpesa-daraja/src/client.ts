@@ -8,9 +8,9 @@ import { randomUUID } from "node:crypto";
 import { explainCode } from "./codes.ts";
 import { type Approver, type Guardrails, GuardrailError, guardMoney, guardPayout } from "./guardrails.ts";
 import {
-  basicAuthHeader, correlationIds, normalizePhone, type Parsed, parseCallback, stkPassword, timestamp, validateAmount,
+  basicAuthHeader, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, stkPassword, timestamp, validateAmount,
 } from "./helpers.ts";
-import { MemoryStore, OPEN_STATUSES, type RequestRecord, type Status, type Store } from "./store.ts";
+import { MemoryStore, OPEN_STATUSES, type RequestFilter, type RequestRecord, type Status, type Store } from "./store.ts";
 import { type Api, validate } from "./validation.ts";
 
 /** What callers see: SENDING (stored only) reads as UNKNOWN. */
@@ -409,6 +409,26 @@ export class Daraja {
     if (found) return outcome(undefined, found.parsed.kind, found.status as Reported /* results are never SENDING */, { id }, found.parsed, false, found.parsed);
     return { status: "UNKNOWN", duplicate: false, ids: { id },
       message: "No request or callback with this ID in this store. If it was sent elsewhere, use stkQuery or transactionStatus." };
+  }
+
+  /**
+   * Stored requests newest first, each with its latest result. Phones are masked unless full is true.
+   * Needs a store with listRequests (MemoryStore has it).
+   */
+  async listRequests(filter: RequestFilter = {}, full = false) {
+    if (!this.store.listRequests) throw new Error("This store has no listRequests; add it to use history.");
+    const rows = await this.store.listRequests(filter);
+    return Promise.all(rows.map(async (r) => {
+      const found = await this.store.latestResult([r.key, ...r.ids]);
+      const p: Record<string, any> = found?.parsed ?? {};
+      return {
+        key: r.key, kind: r.kind, status: r.status, created_at: r.createdAt, updated_at: r.updatedAt, ids: r.ids,
+        phone: full ? p.phone ?? null : maskPhone(p.phone),
+        amount: p.amount ?? null,
+        result: found ? { status: found.status, result_code: p.result_code ?? null, result_desc: p.result_desc ?? null,
+          receipt: p.receipt ?? p.transaction_id ?? null } : null,
+      };
+    }));
   }
 
   // ---------------------------------------------------------------- STK Push

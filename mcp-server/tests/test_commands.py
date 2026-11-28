@@ -238,3 +238,25 @@ def test_stk_screen_does_not_tick_the_pin_step_when_the_outcome_is_unknown():
     c.print(commands._stk_screen(3, 90, unknown, phone="254708374149", amount=1))
     pin_line = next(line for line in c.export_text().splitlines() if "Customer enters PIN" in line)
     assert "✓" not in pin_line and "no answer in time" in pin_line
+
+
+def test_history_table_json_csv_and_masking():
+    from test_server import seed_paid_stk
+
+    seed_paid_stk()
+    server.state().save_request("=cmd", "b2c", "FAILED", {}, [])
+    table = run("history")
+    assert table.exit_code == 0 and "k1" in table.output and "2547****4149" in table.output
+    data = json.loads(run("history", "--json", "--status", "success").output)
+    assert [r["key"] for r in data] == ["k1"] and data[0]["created_at"].endswith("+03:00")
+    lines = run("history", "--csv").output.splitlines()
+    assert lines[0] == "key,kind,status,created_at,updated_at,phone,amount,receipt,result_code"
+    assert lines[1].startswith("'=cmd,b2c,FAILED") and "2547****4149,5,QK1,0" in lines[2]
+    assert "254708374149" in run("history", "--csv", "--full").output
+
+
+def test_history_empty_and_errors():
+    assert "No requests yet" in run("history").output
+    assert run("history", "--csv").output.strip() == ",".join(commands.HISTORY_CSV)
+    assert run("history", "--since", "someday").exit_code == 1
+    assert run("history", "--json", "--csv").exit_code == 1

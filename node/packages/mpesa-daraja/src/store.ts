@@ -24,6 +24,31 @@ export interface RequestRecord {
   status: Status;
   response: Record<string, any>;
   ids: string[];
+  /** Unix seconds, set by the store. */
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+/** listRequests filter. since is inclusive, until exclusive (Unix seconds). status UNKNOWN also matches SENDING. */
+export interface RequestFilter {
+  status?: string;
+  kind?: string;
+  since?: number;
+  until?: number;
+  limit?: number;
+}
+
+const LISTED = ["ACCEPTED", "SUCCESS", "FAILED", "UNKNOWN"];
+
+/** Shared filter checks, so every Store rejects the same input. Returns the upper-cased status. */
+export function checkFilter(filter: RequestFilter): string | undefined {
+  const status = filter.status?.toUpperCase();
+  if (status !== undefined && !LISTED.includes(status)) {
+    throw new Error(`Unknown status ${JSON.stringify(filter.status)}; use ACCEPTED, SUCCESS, FAILED or UNKNOWN`);
+  }
+  const limit = filter.limit ?? 100;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("limit must be between 1 and 1000");
+  return status;
 }
 
 export interface Store {
@@ -39,6 +64,8 @@ export interface Store {
   addResult(correlationIds: string[], status: Status, parsed: Parsed): Promise<void>;
   /** The most recent result stored under any of these IDs. */
   latestResult(ids: string[]): Promise<{ status: Status; parsed: Parsed } | undefined>;
+  /** Requests newest first, SENDING reported as UNKNOWN. Optional: Daraja.listRequests needs it. */
+  listRequests?(filter: RequestFilter): Promise<RequestRecord[]>;
 }
 
 export class MemoryStore implements Store {
@@ -55,7 +82,9 @@ export class MemoryStore implements Store {
     // No await between the check and the write, so this is atomic on one event loop.
     const prev = this.requests.get(key);
     if (prev && prev.status !== "FAILED") return structuredClone(prev);
-    this.requests.set(key, { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: prev?.ids ?? [] });
+    const now = Date.now() / 1000;
+    this.requests.set(key, { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: prev?.ids ?? [],
+      createdAt: prev?.createdAt ?? now, updatedAt: now });
     return undefined;
   }
 
@@ -64,7 +93,8 @@ export class MemoryStore implements Store {
     const ids = [...new Set([...(prev?.ids ?? []), ...record.ids.filter(Boolean)])];
     // Only a request still waiting takes the new status: a callback that arrived first keeps its result.
     const status = prev && !WAITING.includes(prev.status) ? prev.status : record.status;
-    this.requests.set(record.key, structuredClone({ ...record, status, ids }));
+    const now = Date.now() / 1000;
+    this.requests.set(record.key, structuredClone({ ...record, status, ids, createdAt: prev?.createdAt ?? now, updatedAt: now }));
     // A callback that arrived before this reply was saved could not find the request then.
     const early = await this.latestResult(ids);
     const saved = this.requests.get(record.key)!;
@@ -87,5 +117,18 @@ export class MemoryStore implements Store {
       if (wanted.has(r.id)) return { status: r.status, parsed: structuredClone(r.parsed) };
     }
     return undefined;
+  }
+
+  async listRequests(filter: RequestFilter = {}) {
+    const status = checkFilter(filter);
+    const { kind, since, until, limit = 100 } = filter;
+    return [...this.requests.values()]
+      .filter((r) => !status || r.status === status || (status === "UNKNOWN" && r.status === "SENDING"))
+      .filter((r) => (kind === undefined || r.kind === kind) && (since === undefined || r.createdAt! >= since)
+        && (until === undefined || r.createdAt! < until))
+      .reverse() // Map keeps insertion order; a stable sort then breaks createdAt ties newest first
+      .sort((a, b) => b.createdAt! - a.createdAt!)
+      .slice(0, limit)
+      .map((r) => structuredClone({ ...r, status: r.status === "SENDING" ? "UNKNOWN" : r.status }));
   }
 }

@@ -5,7 +5,7 @@ import httpx
 import pytest
 import respx
 
-from mpesa_mcp import server
+from mpesa_mcp import helpers, server
 from mpesa_mcp.client import Config, DarajaClient
 from mpesa_mcp.receiver import CallbackReceiver
 from mpesa_mcp.store import Store
@@ -550,3 +550,47 @@ def test_receiver_log_hides_the_path_token(caplog):
     finally:
         rcv.stop()
     assert "<token>" in caplog.text and TOKEN not in caplog.text
+
+
+STK_SUCCESS = {"Body": {"stkCallback": {
+    "MerchantRequestID": "m1", "CheckoutRequestID": "ws_1", "ResultCode": 0, "ResultDesc": "ok",
+    "CallbackMetadata": {"Item": [{"Name": "Amount", "Value": 5}, {"Name": "MpesaReceiptNumber", "Value": "QK1"},
+                                  {"Name": "PhoneNumber", "Value": 254708374149}]}}}}
+
+
+def seed_paid_stk():
+    st = server.state()
+    st.save_request("k1", "stk", "ACCEPTED", {}, ["ws_1"])
+    parsed = helpers.parse_callback(STK_SUCCESS)
+    st.add_result(helpers.correlation_ids(parsed), "SUCCESS", parsed)
+
+
+async def test_list_requests_joins_result_and_masks_phone():
+    seed_paid_stk()
+    out = server.list_requests()
+    row = out["requests"][0]
+    assert out["count"] == 1 and row["status"] == "SUCCESS" and row["phone"] == "2547****4149"
+    assert row["amount"] == 5 and row["result"]["receipt"] == "QK1" and row["result"]["result_code"] == 0
+    assert server.history(full=True)[0]["phone"] == 254708374149
+
+
+async def test_list_requests_empty_and_invalid():
+    assert server.list_requests()["count"] == 0 and "message" in server.list_requests()
+    with pytest.raises(ValueError):
+        server.list_requests(status="PAID")
+    with pytest.raises(ValueError):
+        server.list_requests(since="last week")
+
+
+async def test_list_requests_is_visible_read_only():
+    names = {t.name for t in await server.create_server(read_only=True).list_tools()}
+    assert "mpesa_list_requests" in names
+
+
+def test_parse_time():
+    from datetime import datetime
+    now = datetime(2026, 11, 28, 15, 30, tzinfo=helpers.EAT)
+    assert server.parse_time("today", now) == datetime(2026, 11, 28, tzinfo=helpers.EAT).timestamp()
+    assert server.parse_time("7d", now) == now.timestamp() - 7 * 86400
+    assert server.parse_time("2026-11-01") == datetime(2026, 11, 1, tzinfo=helpers.EAT).timestamp()
+    assert server.parse_time("1000") == 1000.0 and server.parse_time(None) is None

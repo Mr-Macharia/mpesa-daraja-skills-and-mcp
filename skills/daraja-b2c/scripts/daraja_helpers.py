@@ -33,6 +33,14 @@ def normalize_phone(raw: str | int) -> str:
     return "254" + match.group(1)
 
 
+def mask_phone(phone: str | int | None) -> str | None:
+    """Hide the middle of a phone number for display: 254708374149 -> 2547****4149."""
+    if phone is None:
+        return None
+    s = str(phone)
+    return s[:4] + "****" + s[-4:] if len(s) >= 9 else "****"
+
+
 def timestamp(now: datetime | None = None) -> str:
     """YYYYMMDDHHmmss in EAT, as required by STK Push and Ratiba."""
     now = now or datetime.now(EAT)

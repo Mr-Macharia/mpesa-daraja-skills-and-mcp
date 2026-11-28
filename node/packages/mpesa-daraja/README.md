@@ -58,7 +58,10 @@ app.post("/hooks/mpesa/:kind/:type", async (req, res) => {
 });
 
 await daraja.getResult("order-1042"); // SUCCESS with the receipt, once the callback arrives
+await daraja.listRequests({ status: "FAILED", since: Date.now() / 1000 - 86400 }); // newest first, phones masked
 ```
+
+`listRequests` is optional on the `Store` interface, so existing custom stores keep working; add it to yours to use history.
 
 Put a secret token in the callback path. Daraja doesn't sign its callbacks.
 

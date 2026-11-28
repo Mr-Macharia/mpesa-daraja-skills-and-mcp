@@ -53,6 +53,7 @@ Then restart your agent and ask: *"Check my M-Pesa credentials, then send a KES 
 | `mpesa_setup_status` | — offline: what's configured and missing per toolset (no values) | |
 | `mpesa_check_credentials` | OAuth token (never returned) | |
 | `mpesa_get_result` | Final status by idempotency key or any Daraja ID (from captured callbacks; STK falls back to STK Query) | |
+| `mpesa_list_requests` | Past requests from the store, newest first, filtered by status, kind and time, each with its latest result (phones masked) | |
 | `mpesa_stk_push_and_wait` | M-Pesa Express: push, then wait for callback / poll query; returns SUCCESS, FAILED or UNKNOWN | ✅ |
 | `mpesa_stk_push` / `mpesa_stk_query` | M-Pesa Express, fire-and-forget / status | ✅ / |
 | `mpesa_c2b_register_urls` / `mpesa_c2b_simulate` | C2B v2 (simulate = sandbox only) | |
@@ -125,6 +126,7 @@ mpesa up --domain pay.example.com   # self-host with Docker and automatic HTTPS
 mpesa pay stk 0712345678 10 --ref order-42     # waits for the PIN and shows the outcome
 mpesa pay b2c 0712345678 500 --key refund-42 --refund-of NLJ7RT61SV
 mpesa result <id>   ·   mpesa balance   ·   mpesa explain 1032
+mpesa history --since 7d [--status FAILED] [--csv > history.csv]   # phones masked unless --full
 mpesa skills install       # copy the Agent Skills into Claude Code, Codex, Cursor, …
 mpesa upgrade
 ```
@@ -178,7 +180,7 @@ Every tool the server offers takes up space in your agent's context, even when i
 
 | Setting | You get | Good for |
 |---|---|---|
-| unset (default) | all 24 tools | exploring everything |
+| unset (default) | all 25 tools | exploring everything |
 | `stk` | the basic tools plus the 3 STK Push tools | a shop that only takes STK payments |
 | `stk,payouts` | the above, plus B2C, B2B and B2B Express | a platform that collects and pays out |
 | `stk,c2b,ops` | STK, C2B, then transaction status, balance and reversal | reconciliation and support |

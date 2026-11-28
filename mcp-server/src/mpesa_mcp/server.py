@@ -24,6 +24,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -486,6 +487,60 @@ async def get_result(id: str, refresh: bool = True) -> Outcome:
     return Outcome(status=UNKNOWN, ids={"id": id},
                    message="No request or callback with this ID in this server's store. "
                            "If it was sent elsewhere, use mpesa_stk_query or mpesa_transaction_status.")
+
+
+def parse_time(value: str | float | None, now: datetime | None = None) -> float | None:
+    """`today` (midnight EAT), `7d` (7 days ago), an ISO date or date-time (EAT unless it has an
+    offset), or Unix seconds -> Unix seconds."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().lower()
+    now = now or datetime.now(helpers.EAT)
+    if text == "today":
+        return now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    if m := re.fullmatch(r"(\d+)d", text):
+        return (now - timedelta(days=int(m.group(1)))).timestamp()
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        return float(text)
+    try:
+        dt = datetime.fromisoformat(str(value).strip())
+    except ValueError:
+        raise ValueError(f"Unrecognised time {value!r}; use today, 7d, YYYY-MM-DD or an ISO date-time") from None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=helpers.EAT)).timestamp()
+
+
+def history(status: str | None = None, kind: str | None = None, since: str | float | None = None,
+            until: str | float | None = None, limit: int = 100, full: bool = False) -> list[dict[str, Any]]:
+    """Stored requests, newest first, each with its latest result. Phones masked unless full."""
+    st = state()
+    rows = st.list_requests(status, kind or None, parse_time(since), parse_time(until), limit)
+    for row in rows:
+        found = st.latest_result([row["key"], *row["ids"]])
+        parsed = found[1] if found else {}
+        phone = parsed.get("phone")
+        row["phone"] = phone if full or phone is None else helpers.mask_phone(phone)
+        row["amount"] = parsed.get("amount")
+        row["result"] = {
+            "status": found[0], "result_code": parsed.get("result_code"),
+            "result_desc": parsed.get("result_desc"),
+            "receipt": parsed.get("receipt") or parsed.get("transaction_id")} if found else None
+    return rows
+
+
+@tool(READ_ONLY)
+def list_requests(status: str | None = None, kind: str | None = None, since: str | None = None,
+                  until: str | None = None, limit: int = 100) -> dict[str, Any]:
+    """List requests sent from this server's store, newest first, with each one's latest result.
+
+    status: ACCEPTED, SUCCESS, FAILED or UNKNOWN. kind: e.g. stk, b2c, b2b, reversal.
+    since/until: today, 7d, YYYY-MM-DD, an ISO date-time or Unix seconds (until is exclusive).
+    Phone numbers are masked. Read-only: never resend anything based on this list.
+    """
+    rows = history(status, kind, since, until, limit)
+    return {"count": len(rows), "requests": rows,
+            **({} if rows else {"message": "No requests match. Requests appear here after a tool sends one."})}
 
 
 # --------------------------------------------------------------------------- #

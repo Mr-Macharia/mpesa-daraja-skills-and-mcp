@@ -667,6 +667,64 @@ def result(
     _show_outcome(_run_tool(server.get_result(id), as_json), as_json)
 
 
+HISTORY_CSV = ("key", "kind", "status", "created_at", "updated_at", "phone", "amount", "receipt", "result_code")
+
+
+def _csv_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text  # no spreadsheet formulas
+
+
+@app.command(rich_help_panel="Look up")
+def history(
+    status_: Annotated[str | None, typer.Option("--status", help="ACCEPTED, SUCCESS, FAILED or UNKNOWN.")] = None,
+    kind: Annotated[str | None, typer.Option(help="Request kind, e.g. stk, b2c, b2b, reversal.")] = None,
+    since: Annotated[str | None, typer.Option(help="today, 7d or a date (YYYY-MM-DD).")] = None,
+    limit: Annotated[int, typer.Option(help="At most this many rows (1-1000).")] = 100,
+    full: Annotated[bool, typer.Option("--full", help="Show phone numbers in full.")] = False,
+    as_csv: Annotated[bool, typer.Option("--csv", help="CSV on stdout.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Requests sent from this machine, newest first, with their latest result."""
+    import csv
+    from datetime import datetime
+
+    from . import helpers, server
+
+    if as_csv and as_json:
+        _fail("Choose one of --json and --csv.")
+    try:
+        rows = server.history(status_, kind, since, limit=limit, full=full)
+    except ValueError as exc:
+        _fail(str(exc), as_json)
+    for row in rows:
+        for field in ("created_at", "updated_at"):
+            row[field] = datetime.fromtimestamp(row[field], helpers.EAT).isoformat(timespec="seconds")
+    if as_json:
+        _print_json(rows)
+        return
+    if as_csv:
+        out = csv.writer(sys.stdout)
+        out.writerow(HISTORY_CSV)
+        for row in rows:
+            flat = {**row, **{k: (row["result"] or {}).get(k) for k in ("receipt", "result_code")}}
+            out.writerow([_csv_cell(flat.get(k)) for k in HISTORY_CSV])
+        return
+    if not rows:
+        console.print("No requests yet. They appear here after `mpesa pay` or an MCP tool sends one.")
+        return
+    table = Table(header_style="bold")
+    for col in ("created (EAT)", "key", "kind", "status", "amount", "phone", "receipt"):
+        table.add_column(col)
+    for row in rows:
+        res = row["result"] or {}
+        table.add_row(row["created_at"].replace("T", " ")[:19], row["key"], row["kind"],
+                      f"[{STATUS_STYLE.get(row['status'], 'white')}]{row['status']}[/]",
+                      "" if row["amount"] is None else str(row["amount"]), row["phone"] or "",
+                      res.get("receipt") or "")
+    console.print(table)
+
+
 @app.command(rich_help_panel="Look up")
 def balance(as_json: JsonOpt = False) -> None:
     """Ask for your shortcode balances (they arrive by callback; read them with `mpesa result`)."""

@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS results (
     received_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS results_corr ON results(corr_id);
+CREATE INDEX IF NOT EXISTS requests_created ON requests(created_at);
 """
 
 
@@ -145,6 +146,39 @@ class Store:
                     f"UPDATE requests SET status = ? WHERE key = ? "
                     f"AND status IN ({','.join('?' * len(OPEN_STATUSES))})",
                     (early[0], key, *OPEN_STATUSES))
+
+    def list_requests(self, status: str | None = None, kind: str | None = None, since: float | None = None,
+                      until: float | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Requests newest first. since is inclusive, until exclusive (Unix seconds).
+
+        SENDING is reported as UNKNOWN, and status UNKNOWN matches both.
+        """
+        if status is not None:
+            status = status.upper()
+            if status not in (ACCEPTED, SUCCESS, FAILED, UNKNOWN):
+                raise ValueError(f"Unknown status {status!r}; use ACCEPTED, SUCCESS, FAILED or UNKNOWN")
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        where, args = [], []
+        if status:
+            statuses = (UNKNOWN, SENDING) if status == UNKNOWN else (status,)
+            where.append(f"status IN ({','.join('?' * len(statuses))})")
+            args += statuses
+        for clause, value in (("kind = ?", kind), ("created_at >= ?", since), ("created_at < ?", until)):
+            if value is not None:
+                where.append(clause)
+                args.append(value)
+        sql = "SELECT key, kind, status, attempts, created_at, updated_at FROM requests"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY created_at DESC, rowid DESC LIMIT ?", (*args, limit)).fetchall()
+            out = []
+            for key, k, st, attempts, created, updated in rows:
+                ids = [r[0] for r in self._db.execute("SELECT id FROM request_ids WHERE key = ?", (key,))]
+                out.append({"key": key, "kind": k, "status": UNKNOWN if st == SENDING else st,
+                            "attempts": attempts, "created_at": created, "updated_at": updated, "ids": ids})
+        return out
 
     # ------------------------------------------------------------------ #
     # Results

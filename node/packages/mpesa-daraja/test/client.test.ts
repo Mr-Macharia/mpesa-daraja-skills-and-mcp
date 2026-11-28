@@ -282,3 +282,23 @@ for (const c of IDEM.callback_first) {
     }
   });
 }
+
+test("listRequests joins the latest result and masks the phone", async () => {
+  const f = fake({ "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK] });
+  const d = client(f);
+  await d.stkPush({ phone: "0712345678", amount: 1, accountReference: "a", idempotencyKey: "order-7" });
+  const cb = stkCallback(0);
+  cb.Body.stkCallback.CallbackMetadata!.Item.push({ Name: "PhoneNumber", Value: 254712345678 as any });
+  await d.handleCallback(cb);
+  const [row] = await d.listRequests();
+  assert.equal(row.status, "SUCCESS");
+  assert.equal(row.phone, "2547****5678");
+  assert.equal(row.result?.receipt, "NLJ7RT61SV");
+  assert.equal((await d.listRequests({}, true))[0].phone, 254712345678);
+});
+
+test("listRequests needs a store that has it", async () => {
+  const store = new MemoryStore();
+  const d = client(fake({}), { store: Object.assign(Object.create(store), { listRequests: undefined }) });
+  await assert.rejects(d.listRequests(), /no listRequests/);
+});
