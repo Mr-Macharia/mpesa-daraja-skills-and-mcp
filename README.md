@@ -194,6 +194,20 @@ The agent calls `mpesa_check_credentials`, then `mpesa_stk_push_and_wait`, and a
 
 Everything starts in the **sandbox**. No real money moves until you opt in.
 
+No Safaricom account yet? Run `mpesa mock` and set `DARAJA_ENV=simulator`; every result is labelled `SIMULATED`. These phone numbers pick an outcome:
+
+| Phone | Outcome |
+|---|---|
+| `254700001032` | `1032` cancelled by the customer |
+| `254700001037` | `1037` phone unreachable |
+| `254700002001` | `2001` wrong PIN |
+| `254700000001` | `1` insufficient funds |
+| `254700000002` | Paid, callback sent twice |
+| `254700000003` | Paid, no callback (use STK Query) |
+| `254700000004` | Queue timeout (B2C and other async APIs) |
+
+Any other number pays. `mpesa mock --scenarios file.json` takes `{"rules": [{"phone": "2547…", "outcome": "cancelled", "delay": 5}]}`, and tests can send the header `X-Daraja-Sim-Scenario: <outcome>`.
+
 ## How it works
 
 <img src="docs/diagrams/how-it-works.svg" alt="How it works: the AI agent calls a tool; the MCP server sends the request to Safaricom Daraja once per idempotency key; Daraja sends the callback over public HTTPS to the built-in receiver; the receiver saves it to the result store; the tool reads the result. If no callback arrives, the server falls back to STK Query." width="100%">

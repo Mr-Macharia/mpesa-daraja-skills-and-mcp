@@ -342,12 +342,17 @@ def mock(
     host: Annotated[str, typer.Option(help="Address to listen on.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8790,
     token_ttl: Annotated[int, typer.Option(help="Seconds each OAuth token lasts (small values test refresh).")] = 3599,
+    scenarios: Annotated[Path | None, typer.Option(help='JSON scenario file: {"rules": [{"phone", "outcome", "delay"}]}.')] = None,
 ) -> None:
     """Run a local M-Pesa simulator: Daraja's paths and payloads, no Safaricom account."""
-    from .simulator import Simulator, World
+    from .simulator import Simulator, World, load_scenarios
 
     try:
-        sim = Simulator(World(token_ttl=token_ttl), host, port)
+        rules = load_scenarios(scenarios) if scenarios else []
+    except ValueError as exc:
+        _fail(str(exc))
+    try:
+        sim = Simulator(World(token_ttl=token_ttl, scenarios=rules), host, port)
     except OSError as exc:
         _fail(f"cannot listen on {host}:{port}: {exc}")
     console.print(f"[bold magenta]SIMULATED[/] M-Pesa listening on [bold]{sim.url}[/]\n"

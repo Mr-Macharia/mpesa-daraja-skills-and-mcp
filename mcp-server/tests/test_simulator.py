@@ -1,7 +1,12 @@
 import asyncio
 import base64
+import json
 import random
 import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,7 +15,18 @@ from typer.testing import CliRunner
 from mpesa_mcp import commands, helpers, server
 from mpesa_mcp.client import Config, DarajaClient, DarajaError
 from mpesa_mcp.receiver import CallbackReceiver
-from mpesa_mcp.simulator import SANDBOX_PASSKEY, STARTING_WALLET, SimError, Simulator, World
+from mpesa_mcp.simulator import (
+    MAGIC_PHONES,
+    OUTCOMES,
+    SANDBOX_PASSKEY,
+    SCENARIO_HEADER,
+    STARTING_WALLET,
+    SimError,
+    Simulator,
+    World,
+    load_scenarios,
+    parse_scenarios,
+)
 from mpesa_mcp.store import Store
 
 TOKEN = "t" * 20
@@ -201,3 +217,129 @@ def test_bad_content_length_gets_400():
             assert conn.recv(100).startswith(b"HTTP/1.0 400")
     finally:
         sim.stop()
+
+
+# ------------------------------------------------------------------ scenarios
+
+FIXTURES = Path(__file__).resolve().parents[2] / "shared" / "fixtures"
+SCENARIOS = json.loads((FIXTURES / "scenarios.json").read_text())
+
+
+def test_outcome_table_matches_fixture():
+    codes = json.loads((FIXTURES / "result_codes.json").read_text())
+    known = {k for v in codes.values() if isinstance(v, dict) for k in v}
+    for name, case in SCENARIOS["outcomes"].items():
+        code, desc, callbacks = OUTCOMES[name]
+        assert (code, desc, callbacks) == (case["result_code"], case["result_desc"], case["callbacks"])
+        assert code is None or str(code) in known
+    assert set(OUTCOMES) == set(SCENARIOS["outcomes"]) and MAGIC_PHONES == SCENARIOS["magic_phones"]
+
+
+@pytest.mark.parametrize("case", SCENARIOS["selection"], ids=lambda c: c["name"])
+def test_scenario_selection(case):
+    try:
+        world = World(scenarios=parse_scenarios({"rules": case.get("rules", [])}))
+        picked = world.pick(case["phone"], case.get("header"))
+    except (ValueError, SimError) as exc:
+        msg = exc.body["errorMessage"] if isinstance(exc, SimError) else str(exc)
+        assert "error" in case and case["error"] in msg
+        return
+    assert "error" not in case and picked == (case["outcome"], case["delay"])
+
+
+@pytest.mark.parametrize("name", [n for n, c in SCENARIOS["outcomes"].items() if c["result_code"] is not None])
+def test_stk_outcome_and_money(name):
+    expected = SCENARIOS["outcomes"][name]
+    world = World()
+    checkout = world.stk_push(stk_body(), name)["CheckoutRequestID"]
+    cb = world.settle_stk(checkout)["Body"]["stkCallback"]
+    assert (cb["ResultCode"], cb["ResultDesc"]) == (expected["result_code"], expected["result_desc"])
+    assert ("CallbackMetadata" in cb) == expected["moves_money"]
+    moved = STARTING_WALLET - world.customers[PHONE]["balance"]
+    assert moved == (10 if expected["moves_money"] else 0)
+    assert world.stk_query({"CheckoutRequestID": checkout})["ResultCode"] == str(expected["result_code"])
+
+
+def test_queue_timeout_rejected_for_stk():
+    with pytest.raises(SimError) as bad:
+        World().stk_push(stk_body(), "queue_timeout")
+    assert bad.value.status == 400 and "does not apply to STK" in bad.value.body["errorMessage"]
+
+
+@pytest.fixture
+def sim_rx():
+    hits = []
+    sim = Simulator(port=0, callback_delay=0.05).start()
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            hits.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    token = httpx.get(f"{sim.url}/oauth/v1/generate", headers={"Authorization": basic()}).json()["access_token"]
+    yield sim, f"http://127.0.0.1:{srv.server_address[1]}/cb", token, hits
+    srv.shutdown()
+    sim.stop()
+
+
+def push(sim, token, body, scenario=None):
+    headers = {"Authorization": f"Bearer {token}"} | ({SCENARIO_HEADER: scenario} if scenario else {})
+    return httpx.post(f"{sim.url}/mpesa/stkpush/v1/processrequest", json=body, headers=headers)
+
+
+def settle(sim, checkout, hits, expected):
+    for _ in range(200):
+        if sim.world.stk[checkout]["status"] != "PROCESSING" and len(hits) >= expected:
+            break
+        time.sleep(0.01)
+    time.sleep(0.1)  # let any extra callback land
+
+
+@pytest.mark.parametrize(("scenario", "count", "code"), [
+    ("cancelled", 1, 1032), ("duplicate_callback", 2, 0), ("no_callback", 0, 0)])
+def test_header_picks_scenario_end_to_end(sim_rx, scenario, count, code):
+    sim, url, token, hits = sim_rx
+    reply = push(sim, token, stk_body(callback=url), scenario)
+    assert reply.status_code == 200
+    checkout = reply.json()["CheckoutRequestID"]
+    settle(sim, checkout, hits, count)
+    assert len(hits) == count and all(h["Body"]["stkCallback"]["ResultCode"] == code for h in hits)
+    assert sim.world.stk[checkout]["status"] == str(code)
+
+
+def test_unknown_header_is_400(sim_rx):
+    sim, url, token, _ = sim_rx
+    reply = push(sim, token, stk_body(callback=url), "explode")
+    assert reply.status_code == 400 and "Unknown scenario" in reply.json()["errorMessage"]
+
+
+def test_magic_phone_and_file_rule_end_to_end(sim_rx):
+    sim, url, token, hits = sim_rx
+    body = stk_body(callback=url) | {"PhoneNumber": "254700001037", "PartyA": "254700001037"}
+    checkout = push(sim, token, body).json()["CheckoutRequestID"]
+    settle(sim, checkout, hits, 1)
+    assert hits[0]["Body"]["stkCallback"]["ResultCode"] == 1037
+    sim.world.scenarios = parse_scenarios({"rules": [{"phone": PHONE, "outcome": "wrong_pin", "delay": 0}]})
+    checkout = push(sim, token, stk_body(callback=url)).json()["CheckoutRequestID"]
+    settle(sim, checkout, hits, 2)
+    assert hits[1]["Body"]["stkCallback"]["ResultCode"] == 2001
+
+
+def test_mock_rejects_bad_scenario_file(tmp_path):
+    bad = tmp_path / "s.json"
+    bad.write_text('{"rules": [{"phone": "0712345678", "outcome": "cancelled"}]}')
+    result = CliRunner().invoke(commands.app, ["mock", "--port", "0", "--scenarios", str(bad)])
+    assert result.exit_code != 0 and "rule 0" in result.output and "Traceback" not in result.output
+
+
+def test_load_scenarios_reads_good_file(tmp_path):
+    good = tmp_path / "s.json"
+    good.write_text('{"rules": [{"phone": "254712345678", "outcome": "cancelled", "delay": 1.5}]}')
+    assert load_scenarios(good)[0]["delay"] == 1.5
+    with pytest.raises(ValueError, match="cannot read"):
+        load_scenarios(tmp_path / "missing.json")
