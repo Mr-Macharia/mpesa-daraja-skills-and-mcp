@@ -6,7 +6,7 @@
 
 > Renamed from `mpesa-daraja-mcp` in 0.1.5. The old package name still installs this one.
 
-**The MCP server in the M-Pesa Daraja Agent Kit. It lets an AI agent call Safaricom's Daraja API safely.**
+**An open-source MCP server and `mpesa` CLI that let AI agents call Safaricom's M-Pesa Daraja API safely. Part of the [M-Pesa Daraja Agent Kit](https://agent-kit.gichogumacharia.tech/).**
 
 </div>
 
@@ -199,4 +199,4 @@ Tests use `respx` to mock Daraja. Nothing hits the network.
 
 ## License
 
-[MIT](https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/LICENSE) © 2026 Mr-Macharia. An independent open-source project, not affiliated with or endorsed by Safaricom PLC. M-Pesa and Daraja are trademarks of Safaricom PLC.
+[MIT](https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/LICENSE) © 2026 Gichogu Macharia. An independent open-source project, not affiliated with or endorsed by Safaricom PLC. M-Pesa and Daraja are trademarks of Safaricom PLC.

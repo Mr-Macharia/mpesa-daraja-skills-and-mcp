@@ -11,7 +11,7 @@
 
 <img src=".claude-plugin/icon.png" alt="M-Pesa Daraja Agent Kit logo" width="120">
 
-**M-Pesa Daraja Agent Kit: Agent Skills that teach your agent to use Daraja API, and an MCP server that lets it call Daraja safely.**<br>
+**The M-Pesa Daraja Agent Kit is an open-source toolkit that lets AI agents use Safaricom's M-Pesa Daraja API: Agent Skills that teach your agent the API, and an MCP server that lets it call Daraja safely.**<br>
 Plus the `mpesa` CLI, a Node library with Vercel AI SDK tools, n8n nodes, and adapters for LangChain, OpenAI Agents, Agno, Google ADK and CrewAI.<br>
 Works with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, and any agent that supports [Agent Skills](https://agentskills.io) or [MCP](https://modelcontextprotocol.io).
 
@@ -296,6 +296,6 @@ Bug reports, Daraja corrections and new skills are welcome. Start with [CONTRIBU
 
 ## License
 
-[MIT](LICENSE) © 2026 Mr-Macharia
+[MIT](LICENSE) © 2026 Gichogu Macharia
 
 <sub>An independent open-source project, not affiliated with or endorsed by Safaricom PLC. M-Pesa and Daraja are trademarks of Safaricom PLC. When you go live, you are responsible for complying with Safaricom's terms and payments regulation.</sub>

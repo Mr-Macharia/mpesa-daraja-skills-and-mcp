@@ -2,7 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Mr-Macharia/mpesa-daraja-mcp",
   "title": "M-Pesa Daraja",
-  "description": "Safaricom M-Pesa Daraja tools: STK Push, C2B, B2C, B2B, QR, Ratiba. Sandbox-first, idempotent.",
+  "description": "Lets AI agents call Safaricom's M-Pesa Daraja API: STK Push, C2B, B2C, B2B, QR. Sandbox-first.",
+  "websiteUrl": "https://agent-kit.gichogumacharia.tech/",
   "repository": {
     "url": "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp",
     "source": "github",

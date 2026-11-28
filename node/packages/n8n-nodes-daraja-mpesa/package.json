@@ -1,7 +1,9 @@
 {
   "name": "n8n-nodes-daraja-mpesa",
   "version": "0.1.0",
-  "description": "n8n nodes for Safaricom M-Pesa Daraja: STK Push, B2C, B2B, status, balance and reversal, plus an M-Pesa Trigger for callbacks. Idempotent payouts with guardrails.",
+  "description": "n8n community nodes for Safaricom's M-Pesa Daraja API, usable in workflows and AI agents: STK Push, B2C, B2B, status, balance and reversal, plus an M-Pesa Trigger for callbacks. Idempotent payouts with guardrails.",
+  "author": "Gichogu Macharia (https://github.com/Mr-Macharia)",
+  "homepage": "https://agent-kit.gichogumacharia.tech/",
   "license": "MIT",
   "engines": {
     "node": ">=20"
@@ -23,8 +25,15 @@
     "m-pesa",
     "daraja",
     "safaricom",
+    "lipa-na-mpesa",
     "stk-push",
-    "kenya"
+    "mpesa-api",
+    "payments",
+    "kenya",
+    "n8n",
+    "mcp",
+    "ai-agents",
+    "agent-skills"
   ],
   "repository": {
     "type": "git",

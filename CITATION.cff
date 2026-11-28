@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "M-Pesa Daraja Agent Kit"
+abstract: "An open-source toolkit that lets AI agents use Safaricom's M-Pesa Daraja API: Agent Skills that teach the API, and an MCP server that calls Daraja safely."
+type: software
+authors:
+  - given-names: Gichogu
+    family-names: Macharia
+repository-code: "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp"
+url: "https://agent-kit.gichogumacharia.tech/"
+license: MIT
+keywords:
+  - mpesa
+  - m-pesa
+  - daraja
+  - safaricom
+  - lipa-na-mpesa
+  - stk-push
+  - mpesa-api
+  - payments
+  - kenya
+  - mcp
+  - ai-agents
+  - agent-skills
