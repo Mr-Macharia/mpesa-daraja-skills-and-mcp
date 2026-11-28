@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- n8n: the M-Pesa Trigger's webhook path is now `callback` instead of `mpesa`, so its Production URL works as a C2B Validation or Confirmation URL. **Breaking:** update any callback URL ending in `/mpesa` that you pasted into M-Pesa Daraja nodes or registered for C2B.
+
+### Documented
+
+- n8n: the static data store's limits (parallel executions, crashes, manual runs, the 500-result cap), now covered by tests.
+
 ## [0.1.6] - 2026-10-29
 
 ### Added

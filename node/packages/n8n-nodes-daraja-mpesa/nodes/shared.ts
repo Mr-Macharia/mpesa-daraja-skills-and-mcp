@@ -38,7 +38,7 @@ export class StaticDataStore implements Store {
   /**
    * Claim a key for one send (same rules as MemoryStore). Safe within one execution only: parallel
    * executions each hold their own copy of static data, and n8n saves static data only when an
-   * execution ends, so a crash mid-execution loses the reservation (feature 13 covers both).
+   * execution ends, so a crash mid-execution loses the reservation. Tests and the README pin both limits.
    */
   async reserve(key: string, kind: string) {
     const prev = this.d.requests[key];

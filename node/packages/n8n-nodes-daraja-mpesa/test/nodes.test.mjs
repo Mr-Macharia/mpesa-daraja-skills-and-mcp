@@ -9,7 +9,7 @@ const { MpesaDaraja, MpesaDarajaTrigger, MpesaDarajaApi } = require("../dist/ind
 const CREDS = { environment: "sandbox", consumerKey: "k", consumerSecret: "s", shortcode: "174379", passkey: "pk",
   initiatorName: "api", securityCredential: "cred", allowLiveMoneyMovement: false, readOnly: false,
   approvalThreshold: 0, allowedRecipients: "" };
-const URL = "https://n8n.example.com/webhook/abc/mpesa";
+const URL = "https://n8n.example.com/webhook/abc/callback";
 
 let calls;
 let routes;
@@ -144,4 +144,43 @@ test("the static data store keeps a callback that arrived before the reply", asy
   await store.addResult(["AG_1"], "SUCCESS", { kind: "b2c" });
   await store.saveRequest({ key: "k", kind: "b2c", status: "ACCEPTED", response: {}, ids: ["AG_1"] });
   assert.equal((await store.getRequest("k")).status, "SUCCESS");
+});
+
+test("the trigger's URL passes Daraja's C2B URL rules", async () => {
+  const { validate } = await import("mpesa-daraja");
+  const [hook] = new MpesaDarajaTrigger().description.webhooks;
+  const url = `https://n8n.example.com/webhook/4f1c2e9a-7b3d-4c8e-9a0f-1d2e3f4a5b6c/${hook.path}`;
+  const errors = validate("c2b_register", { ShortCode: "600000", ResponseType: "Completed", ConfirmationURL: url, ValidationURL: url });
+  assert.deepEqual(errors.filter((e) => /C2B URLs/.test(e)), []);
+  // The check itself still fires for the old path.
+  const old = validate("c2b_register", { ConfirmationURL: url.replace(/callback$/, "mpesa") });
+  assert.ok(old.some((e) => /C2B URLs/.test(e)));
+});
+
+// The next three pin known limits of the static data store (README "Limits"). If one fails,
+// the store's guarantees changed: update the README with it.
+test("limit: parallel executions with separate static data copies both send", async () => {
+  const saved = {};
+  const a = structuredClone(saved);
+  const b = structuredClone(saved);
+  await Promise.all([run(ctx({ params: b2c, staticData: a })), run(ctx({ params: b2c, staticData: b }))]);
+  assert.equal(calls.filter((c) => c.path.includes("b2c")).length, 2);
+});
+
+test("limit: a reservation from an execution that never saved is lost", async () => {
+  const saved = {};
+  const { StaticDataStore } = require("../dist/nodes/shared.js");
+  await new StaticDataStore(structuredClone(saved)).reserve("r-1", "b2c"); // crash: this copy is discarded
+  await run(ctx({ params: b2c, staticData: structuredClone(saved) }));
+  assert.equal(calls.filter((c) => c.path.includes("b2c")).length, 1);
+});
+
+test("limit: only the latest 500 callback results are kept", async () => {
+  const { StaticDataStore } = require("../dist/nodes/shared.js");
+  const staticData = {};
+  const store = new StaticDataStore(staticData);
+  for (let i = 0; i < 501; i++) await store.addResult([`id-${i}`], "SUCCESS", { kind: "b2c" });
+  assert.equal(staticData.mpesa.results.length, 500);
+  assert.equal(await store.latestResult(["id-0"]), undefined);
+  assert.equal((await store.latestResult(["id-500"])).status, "SUCCESS");
 });

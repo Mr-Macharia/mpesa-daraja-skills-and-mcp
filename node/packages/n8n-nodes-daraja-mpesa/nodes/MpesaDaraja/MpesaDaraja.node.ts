@@ -60,7 +60,7 @@ const properties: INodeProperties[] = [
   },
   {
     displayName: "Callback URL", name: "callbackUrl", type: "string", default: "", required: true,
-    placeholder: "https://n8n.example.com/webhook/…/mpesa",
+    placeholder: "https://n8n.example.com/webhook/…/callback",
     description: "The Production URL of an M-Pesa Trigger node (public HTTPS)", ...show(...CALLBACK),
   },
   {

@@ -22,7 +22,16 @@ Install in n8n: **Settings → Community Nodes → Install** → `n8n-nodes-dara
 
 ## Limits
 
-Sent requests and callback results live in the workflow's static data. n8n saves it only for executions of an active workflow, so manual test runs start empty. Two executions finishing at the same moment can overwrite each other's record. For high-volume production payouts, use the Node library with a database-backed store.
+Sent requests and callback results live in the workflow's static data. That store protects a key within one execution and across executions that run one after another. It does not protect against:
+
+- **Parallel executions.** Each execution works on its own copy of static data, so two executions running at the same time with the same idempotency key can both send, and the one that finishes last overwrites the other's record.
+- **Crashes.** n8n saves static data only when an execution ends. If n8n stops mid-execution, the reservation is lost and a rerun can send again. Check the payout's status (Transaction Status) before rerunning.
+- **Manual test runs.** n8n saves static data only for an active workflow's executions, so manual runs start empty every time.
+- **Old callback results.** Only the latest 500 are kept.
+
+Send payouts one at a time per workflow (for example, in production, set the workflow to run executions one by one). For concurrent or high-volume payouts, use the Node library with a database-backed store.
+
+The trigger's URL ends in `/callback`, so it is accepted as a C2B Validation or Confirmation URL (Daraja rejects URLs containing words such as `mpesa` or `safaricom`). Your n8n host name must avoid those words too.
 
 ## Development
 

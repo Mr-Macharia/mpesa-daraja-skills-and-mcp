@@ -17,7 +17,7 @@ export class MpesaDarajaTrigger implements INodeType {
     inputs: [],
     outputs: ["main"],
     credentials: [{ name: "mpesaDarajaApi", required: true }],
-    webhooks: [{ name: "default", httpMethod: "POST", responseMode: "onReceived", path: "mpesa" }],
+    webhooks: [{ name: "default", httpMethod: "POST", responseMode: "onReceived", path: "callback" }],
     properties: [
       {
         displayName: "Use this trigger's Production URL as the Callback URL in M-Pesa Daraja nodes, or as a C2B confirmation URL. " +
