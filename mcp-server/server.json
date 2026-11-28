@@ -34,7 +34,13 @@
         },
         {
           "name": "DARAJA_ENV",
-          "description": "sandbox (default) or production",
+          "description": "sandbox (default), production, or simulator (a local `mpesa mock`)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "DARAJA_SIMULATOR_URL",
+          "description": "Simulator base URL when DARAJA_ENV=simulator (default http://127.0.0.1:8790)",
           "isRequired": false,
           "isSecret": false
         },

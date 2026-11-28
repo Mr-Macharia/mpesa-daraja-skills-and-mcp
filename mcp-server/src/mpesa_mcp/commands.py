@@ -161,6 +161,8 @@ def _show_outcome(out: Any, as_json: bool) -> None:
         grid.add_row("key", out.idempotency_key)
     for name, value in out.ids.items():
         grid.add_row(name.replace("_", " "), value)
+    if out.simulated:
+        grid.add_row("note", "[bold magenta]SIMULATED[/]: local simulator, no real money moved")
     if out.duplicate:
         grid.add_row("note", "duplicate: this key was already sent, nothing new was sent")
     grid.add_row("", "")
@@ -272,6 +274,8 @@ def status(as_json: JsonOpt = False) -> None:
                      "source": settings.SOURCES.get(key) if value else None})
     key, secret = os.environ.get("DARAJA_CONSUMER_KEY", ""), os.environ.get("DARAJA_CONSUMER_SECRET", "")
     env = os.environ.get("DARAJA_ENV", "sandbox").strip().lower() or "sandbox"
+    if env == "simulator":  # any keys work against `mpesa mock`
+        key, secret = key or "simulator", secret or "simulator"
     if key and secret:
         with console.status("Checking keys with Daraja…") if not as_json else _nothing():
             ok, message = cli.check_keys(env, key, secret)
@@ -331,6 +335,28 @@ def serve(
         run(host, port)
     except RuntimeError as exc:
         _fail(str(exc))
+
+
+@app.command(rich_help_panel="Run")
+def mock(
+    host: Annotated[str, typer.Option(help="Address to listen on.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8790,
+    token_ttl: Annotated[int, typer.Option(help="Seconds each OAuth token lasts (small values test refresh).")] = 3599,
+) -> None:
+    """Run a local M-Pesa simulator: Daraja's paths and payloads, no Safaricom account."""
+    from .simulator import Simulator, World
+
+    try:
+        sim = Simulator(World(token_ttl=token_ttl), host, port)
+    except OSError as exc:
+        _fail(f"cannot listen on {host}:{port}: {exc}")
+    console.print(f"[bold magenta]SIMULATED[/] M-Pesa listening on [bold]{sim.url}[/]\n"
+                  f"In another terminal: [cyan]export DARAJA_ENV=simulator DARAJA_SIMULATOR_URL={sim.url}[/]\n"
+                  "Keys, shortcode 174379 and its passkey default automatically. Callbacks may be http://localhost. Ctrl+C stops.")
+    try:
+        sim.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 def start_tunnel(port: int, timeout: float = 30) -> tuple[subprocess.Popen, str]:

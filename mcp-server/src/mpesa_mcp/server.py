@@ -34,7 +34,7 @@ from mcp import types
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import helpers, settings, validation
 from .client import Config, DarajaClient, DarajaError
@@ -107,6 +107,8 @@ class Outcome(BaseModel):
     receipt: str | None = None
     result_code: str | None = None
     explanation: str | None = None
+    # True when DARAJA_ENV=simulator: nothing here touched real M-Pesa.
+    simulated: bool = Field(default_factory=lambda: (os.environ.get("DARAJA_ENV") or "").strip().lower() == "simulator")
     raw: dict[str, Any] | None = None
 
 
@@ -214,6 +216,8 @@ async def _post(c: DarajaClient, path: str, body: Any) -> Any:
     api = VALIDATE_AS.get(path)
     if api:
         problems = validation.validate(api, body)
+        if c.config.env == "simulator":  # the local simulator can reach http://localhost callbacks
+            problems = [p for p in problems if not p.split(" ", 1)[0].endswith("URL")]
         if problems:
             exc = ValueError("Request failed local validation (nothing was sent): " + "; ".join(problems))
             exc.not_sent = True  # type: ignore[attr-defined]

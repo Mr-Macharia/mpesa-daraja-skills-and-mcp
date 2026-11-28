@@ -91,7 +91,8 @@ Tool annotations mark money-moving tools as `destructiveHint`, so MCP clients as
 
 | Variable | Required | Notes |
 |---|---|---|
-| `DARAJA_ENV` | | `sandbox` (default) or `production` |
+| `DARAJA_ENV` | | `sandbox` (default), `production`, or `simulator` (run `mpesa mock`) |
+| `DARAJA_SIMULATOR_URL` | | Simulator URL when `DARAJA_ENV=simulator` (default `http://127.0.0.1:8790`) |
 | `DARAJA_CONSUMER_KEY`, `DARAJA_CONSUMER_SECRET` | ✅ | From your Daraja app |
 | `DARAJA_SHORTCODE` | most tools | Paybill / store number (`174379` in sandbox) |
 | `DARAJA_PASSKEY` | STK | Lipa na M-Pesa passkey |
