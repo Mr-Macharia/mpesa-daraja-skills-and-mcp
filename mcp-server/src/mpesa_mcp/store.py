@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS results_corr ON results(corr_id);
 CREATE INDEX IF NOT EXISTS requests_created ON requests(created_at);
+CREATE INDEX IF NOT EXISTS request_ids_key ON request_ids(key);
 """
 
 
@@ -104,7 +105,8 @@ class Store:
         """Claim key for one send. None means the caller may send; otherwise the existing record.
 
         Atomic across threads (the lock) and processes sharing the file (BEGIN IMMEDIATE).
-        A new key is inserted as SENDING; a FAILED key is re-armed to SENDING.
+        A new key is inserted as SENDING; a FAILED key is re-armed to SENDING and its earlier
+        attempt's IDs are unlinked, so that attempt's results and late callbacks never settle the new one.
         """
         now = time.time()
         with self._lock, self._tx():
@@ -117,6 +119,7 @@ class Store:
                 self._db.execute(
                     "UPDATE requests SET status = ?, kind = ?, attempts = attempts + 1, updated_at = ? "
                     "WHERE key = ?", (SENDING, kind, now, key))
+                self._db.execute("DELETE FROM request_ids WHERE key = ?", (key,))
         if row is None or row[0] == FAILED:
             return None
         return self.get_request(key)

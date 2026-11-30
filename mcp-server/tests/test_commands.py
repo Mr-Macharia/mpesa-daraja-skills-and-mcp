@@ -292,3 +292,35 @@ def test_balance_wait_without_receiver_fails(isolated, monkeypatch):
     route = isolated.post("/mpesa/accountbalance/v1/query").respond(200, json={"ResponseCode": "0"})
     res = run("balance", "--wait")
     assert res.exit_code != 0 and "DARAJA_CALLBACK_BASE_URL" in res.output and not route.called
+
+
+def test_history_survives_rich_markup_and_guards_csv():
+    server.state().save_request("order [/b]", "b2c", "FAILED", {}, [])
+    server.state().save_request("\tcmd", "b2c", "FAILED", {}, [])
+    table = run("history")
+    assert table.exit_code == 0 and "order [/b]" in table.output
+    assert run("history", "--since", "[/x]").exit_code == 1
+    assert "'\tcmd" in run("history", "--csv").output
+
+
+def test_check_failed_key_resolves_its_ocid(isolated):
+    isolated.post("/mpesa/b2c/v3/paymentrequest").respond(400, json={"errorCode": "400.002.02", "errorMessage": "bad"})
+    import asyncio
+
+    from mpesa_mcp.client import DarajaError
+    with pytest.raises(DarajaError):
+        asyncio.run(server.b2c_payment("254712345678", 100, "x", idempotency_key="refund-42"))
+    rec = server.state().get_request("refund-42")
+    assert rec.status == "FAILED"
+    ocid = rec.response["_ids"]["originator_conversation_id"]
+    assert commands.check_target("refund-42") == {"original_conversation_id": ocid}
+
+
+@pytest.mark.parametrize(("host", "url", "warns"), [("127.0.0.1", "http://127.0.0.1:", False),
+                                                     ("0.0.0.0", "http://127.0.0.1:", True)])
+def test_mock_hint_is_usable_and_warns_off_loopback(host, url, warns, monkeypatch):
+    from mpesa_mcp import simulator
+    monkeypatch.setattr(simulator.Simulator, "serve_forever", lambda self: self._httpd.server_close())
+    res = run("mock", "--host", host, "--port", "0")
+    assert res.exit_code == 0 and f"DARAJA_SIMULATOR_URL={url}" in res.output.replace("\n", "")
+    assert ("Warning" in res.output) == warns

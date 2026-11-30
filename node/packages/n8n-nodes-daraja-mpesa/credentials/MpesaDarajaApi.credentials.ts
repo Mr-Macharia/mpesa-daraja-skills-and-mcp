@@ -29,10 +29,6 @@ export class MpesaDarajaApi implements ICredentialType {
       description: "Whether to refuse every operation that moves money",
     },
     {
-      displayName: "Approval Threshold (KES)", name: "approvalThreshold", type: "number", default: 0,
-      description: "Payouts above this need the node's Approved field set to true. 0 turns the check off.",
-    },
-    {
       displayName: "Allowed Recipients", name: "allowedRecipients", type: "string", default: "",
       description: "Comma-separated phones or shortcodes payouts may go to. Empty allows any.",
     },

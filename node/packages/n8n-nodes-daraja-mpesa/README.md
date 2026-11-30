@@ -17,7 +17,7 @@ Install in n8n: **Settings → Community Nodes → Install** → `n8n-nodes-dara
 
 - **ACCEPTED is not paid.** STK Push returns `ACCEPTED`. Only the trigger's `SUCCESS`, STK Query or Transaction Status confirm a payment. STK Push and Wait waits for the final result.
 - **Idempotency.** Give each charge or payout an **Idempotency Key**, such as the order ID. Running the node again with the same key returns the stored request instead of charging or paying twice. If a payout's outcome is `UNKNOWN`, check it with Get Result or Transaction Status before you decide anything.
-- **Guardrails** on the credential: production is refused until **Allow Live Money Movement** is on; **Read Only**; **Allowed Recipients**; and an **Approval Threshold**. Payouts above it need **Approved** set to true, for example from a Wait or approval step. Never let an AI agent set it.
+- **Guardrails** on the credential: production is refused until **Allow Live Money Movement** is on; **Read Only**; **Allowed Recipients**; and every payout (B2C, B2B, reversal) needs **Approved** set to true, for example from a Wait or approval step. Never let an AI agent set it. Approval is required because of the crash limit below: it puts a human between a lost reservation and a second payment.
 - A trigger result with status `UNKNOWN` came from a queue timeout.
 
 ## Limits

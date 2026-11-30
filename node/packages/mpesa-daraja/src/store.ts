@@ -24,6 +24,8 @@ export interface RequestRecord {
   status: Status;
   response: Record<string, any>;
   ids: string[];
+  /** Sends under this key: 1, plus one per FAILED re-send. Set by the store. */
+  attempts?: number;
   /** Unix seconds, set by the store. */
   createdAt?: number;
   updatedAt?: number;
@@ -56,7 +58,8 @@ export interface Store {
   getRequest(keyOrId: string): Promise<RequestRecord | undefined>;
   /**
    * Claim a key for one send, atomically: a new key is stored as SENDING, a FAILED key is re-armed to
-   * SENDING, and both return undefined (the caller may send). Any other key returns its record unchanged.
+   * SENDING with its earlier attempt's IDs unlinked (so their results and late callbacks never settle the
+   * new attempt), and both return undefined (the caller may send). Any other key returns its record unchanged.
    */
   reserve(key: string, kind: string): Promise<RequestRecord | undefined>;
   saveRequest(record: RequestRecord): Promise<void>;
@@ -83,8 +86,9 @@ export class MemoryStore implements Store {
     const prev = this.requests.get(key);
     if (prev && prev.status !== "FAILED") return structuredClone(prev);
     const now = Date.now() / 1000;
-    this.requests.set(key, { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: prev?.ids ?? [],
-      createdAt: prev?.createdAt ?? now, updatedAt: now });
+    for (const id of prev?.ids ?? []) if (this.index.get(id) === key) this.index.delete(id);
+    this.requests.set(key, { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: [],
+      attempts: (prev?.attempts ?? 0) + 1, createdAt: prev?.createdAt ?? now, updatedAt: now });
     return undefined;
   }
 
@@ -94,9 +98,10 @@ export class MemoryStore implements Store {
     // Only a request still waiting takes the new status: a callback that arrived first keeps its result.
     const status = prev && !WAITING.includes(prev.status) ? prev.status : record.status;
     const now = Date.now() / 1000;
-    this.requests.set(record.key, structuredClone({ ...record, status, ids, createdAt: prev?.createdAt ?? now, updatedAt: now }));
+    this.requests.set(record.key, structuredClone({ ...record, status, ids, attempts: prev?.attempts ?? record.attempts ?? 1, createdAt: prev?.createdAt ?? now, updatedAt: now }));
     // A callback that arrived before this reply was saved could not find the request then.
-    const early = await this.latestResult(ids);
+    // Only this reply's IDs: an earlier attempt's result must not settle a re-sent key.
+    const early = await this.latestResult(record.ids.filter(Boolean));
     const saved = this.requests.get(record.key)!;
     if (early && OPEN_STATUSES.includes(saved.status)) saved.status = early.status;
     for (const id of ids) this.index.set(id, record.key);

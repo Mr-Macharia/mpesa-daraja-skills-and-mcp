@@ -65,7 +65,7 @@ const properties: INodeProperties[] = [
   },
   {
     displayName: "Approved", name: "approved", type: "boolean", default: false,
-    description: "Whether a human approved this payout. Only needed above the credential's approval threshold; set it from an approval step, never from an AI agent.",
+    description: "Whether a human approved this payout. Every B2C, B2B and reversal needs it; set it from an approval step, never from an AI agent.",
     ...show(...PAYOUTS),
   },
 ];
@@ -132,7 +132,7 @@ export class MpesaDaraja implements INodeType {
       } catch (exc) {
         let message = exc instanceof Error ? exc.message : String(exc);
         if (message.startsWith("Payout not approved")) {
-          message += " It is above the credential's approval threshold: add an approval step and set Approved from it.";
+          message += " Every payout needs a human approval step that sets Approved (see the README).";
         }
         if (MONEY.includes(op)) message += " Check the result before retrying, and retry only with the same idempotency key.";
         if (this.continueOnFail()) {

@@ -39,13 +39,13 @@ class DarajaError(Exception):
 class Config:
     env: str
     consumer_key: str
-    consumer_secret: str
+    consumer_secret: str = field(repr=False)
     shortcode: str | None = None
-    passkey: str | None = None
+    passkey: str | None = field(default=None, repr=False)
     initiator_name: str | None = None
-    security_credential: str | None = None
+    security_credential: str | None = field(default=None, repr=False)
     callback_base_url: str | None = None
-    callback_token: str | None = None
+    callback_token: str | None = field(default=None, repr=False)
     allow_live_money_movement: bool = False
     base_url: str = field(init=False)
 
@@ -71,7 +71,9 @@ class Config:
         if env == "simulator":  # `mpesa mock` accepts any keys; default to its own shortcode and passkey
             from .simulator import SANDBOX_PASSKEY
             sim_defaults = {"DARAJA_CONSUMER_KEY": "simulator", "DARAJA_CONSUMER_SECRET": "simulator",
-                            "DARAJA_SHORTCODE": "174379", "DARAJA_PASSKEY": SANDBOX_PASSKEY}
+                            "DARAJA_SHORTCODE": "174379", "DARAJA_PASSKEY": SANDBOX_PASSKEY,
+                            # the simulator checks these are present, never their value
+                            "DARAJA_INITIATOR_NAME": "testapi", "DARAJA_SECURITY_CREDENTIAL": "simulator"}
             plain = get
             get = lambda name: plain(name) or sim_defaults.get(name)  # noqa: E731
         missing = [n for n in ("DARAJA_CONSUMER_KEY", "DARAJA_CONSUMER_SECRET") if not get(n)]

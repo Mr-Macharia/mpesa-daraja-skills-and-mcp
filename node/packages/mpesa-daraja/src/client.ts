@@ -35,6 +35,8 @@ const STK_WAIT_MAX_S = 300;
 // Transaction Status `TransactionStatus` values that settle the original request.
 const STATUS_SETTLED: Record<string, Status> = { Completed: "SUCCESS", Failed: "FAILED", Declined: "FAILED",
   Cancelled: "FAILED", Expired: "FAILED" };
+// Querying the original receipt of a reversal: only "Reversed" proves the reversal went through.
+const REVERSAL_BY_RECEIPT_SETTLED: Record<string, Status> = { Reversed: "SUCCESS" };
 
 /** wait: true waits up to timeoutS (10-300, default 90) for the Result callback instead of returning ACCEPTED. */
 export interface WaitArgs { wait?: boolean; timeoutS?: number }
@@ -352,7 +354,7 @@ export class Daraja {
     } catch (exc) {
       if ((exc as { notSent?: boolean })?.notSent) {
         // Nothing reached Daraja: release the key so it can be sent once the cause is fixed.
-        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: String(exc) }, ids: extra });
+        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: String(exc), _ids: extraIds }, ids: extra });
         throw exc;
       }
       if (exc instanceof DarajaError) {
@@ -362,7 +364,7 @@ export class Daraja {
           await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc), body: exc.body }, ids: extra });
           throw new Error(`Gateway error HTTP ${exc.status}, outcome UNKNOWN for '${key}': check before retrying`);
         }
-        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: exc.body }, ids: extra });
+        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: exc.body, _ids: extraIds }, ids: extra });
         throw exc;
       }
       // No answer: it may or may not have been processed.
@@ -428,7 +430,7 @@ export class Daraja {
       const found = await this.store.latestResult([r.key, ...r.ids]);
       const p: Record<string, any> = found?.parsed ?? {};
       return {
-        key: r.key, kind: r.kind, status: r.status, created_at: r.createdAt, updated_at: r.updatedAt, ids: r.ids,
+        key: r.key, kind: r.kind, status: r.status, attempts: r.attempts ?? 1, created_at: r.createdAt, updated_at: r.updatedAt, ids: r.ids,
         phone: full ? p.phone ?? null : maskPhone(p.phone),
         amount: p.amount ?? null,
         result: found ? { status: found.status, result_code: p.result_code ?? null, result_desc: p.result_desc ?? null,
@@ -518,24 +520,28 @@ export class Daraja {
     const t = { pollMs: 2000, fallbackAfterMs: 30_000, maxWaitMs: STK_WAIT_MAX_S * 1000, ...this.opts.timing };
     const ids = [rec.key, ...rec.ids];
     const ocid = (rec.response._ids ?? {}).originator_conversation_id as string | undefined;
+    // Query by OCID; a reversal without one queries its original receipt instead.
+    const query = ocid ? { originalConversationId: ocid }
+      : rec.kind === "reversal" ? { transactionId: rec.key.replace(/^reversal:/, "") } : undefined;
+    const settled = ocid ? STATUS_SETTLED : REVERSAL_BY_RECEIPT_SETTLED;
     const started = Date.now();
     const deadline = started + Math.min(Math.max(timeoutS, 10) * 1000, t.maxWaitMs);
-    let fallbackAt = queryStatus && ocid ? started + t.fallbackAfterMs : undefined;
+    let fallbackAt = queryStatus && query ? started + t.fallbackAfterMs : undefined;
     let statusIds: string[] = [];
     while (Date.now() < deadline) {
       if (await this.store.latestResult(ids)) break;
       if (fallbackAt !== undefined && Date.now() >= fallbackAt) {
         fallbackAt = undefined;
         try {
-          const q = await this.transactionStatus({ originalConversationId: ocid });
+          const q = await this.transactionStatus(query!);
           if (q.status === "ACCEPTED") statusIds = [...Object.values(q.ids), q.idempotency_key ?? ""].filter(Boolean);
         } catch { /* the query failing leaves the payout open; it ends UNKNOWN */ }
       }
       if (statusIds.length) {
         const found = await this.store.latestResult(statusIds);
-        const verdict = found && statusVerdict(found.parsed);
+        const verdict = found && statusVerdict(found.parsed, settled);
         if (verdict) {
-          await this.store.addResult(ids, verdict[0], verdict[1]);
+          await this.store.addResult(rec.ids, verdict[0], verdict[1]); // the current attempt's IDs, never the bare key
           break;
         }
       }
@@ -717,11 +723,12 @@ export class Daraja {
 }
 
 /** Map a Transaction Status Result onto the original request, or undefined if it doesn't settle it. */
-function statusVerdict(parsed: Parsed): [Status, Parsed] | undefined {
+export function statusVerdict(parsed: Parsed, settled: Record<string, Status> = STATUS_SETTLED): [Status, Parsed] | undefined {
   if (!parsed.success) return undefined; // the query itself failed (e.g. not found yet)
   const params = (parsed.parameters ?? {}) as Record<string, any>;
-  const status = STATUS_SETTLED[String(params.TransactionStatus ?? "")];
-  if (!status) return undefined;
+  const name = String(params.TransactionStatus ?? "");
+  if (!Object.hasOwn(settled, name)) return undefined; // own keys only: "constructor" is not a status
+  const status = settled[name];
   return [status, { ...parsed, receipt: params.ReceiptNo ?? parsed.transaction_id,
     note: `From Transaction Status: ${params.TransactionStatus}` }];
 }

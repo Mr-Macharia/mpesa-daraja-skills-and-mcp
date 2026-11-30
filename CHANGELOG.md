@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - n8n: the M-Pesa Trigger's webhook path is now `callback` instead of `mpesa`, so its Production URL works as a C2B Validation or Confirmation URL. **Breaking:** update any callback URL ending in `/mpesa` that you pasted into M-Pesa Daraja nodes or registered for C2B.
+- n8n: every payout (B2C, B2B, reversal) now needs the node's **Approved** field, whatever the amount, and the credential's Approval Threshold is removed. n8n saves static data only when an execution ends, so a crash after a send could otherwise lead a rerun to pay twice. **Breaking:** workflows that send payouts need an approval step that sets Approved.
 
 ### Documented
 

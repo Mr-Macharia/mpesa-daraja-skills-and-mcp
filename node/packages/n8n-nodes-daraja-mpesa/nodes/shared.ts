@@ -43,7 +43,9 @@ export class StaticDataStore implements Store {
   async reserve(key: string, kind: string) {
     const prev = this.d.requests[key];
     if (prev && prev.status !== "FAILED") return structuredClone(prev);
-    this.d.requests[key] = { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: prev?.ids ?? [] };
+    for (const id of prev?.ids ?? []) if (this.d.index[id] === key) delete this.d.index[id];
+    this.d.requests[key] = { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: [],
+      attempts: (prev?.attempts ?? 0) + 1 };
     return undefined;
   }
 
@@ -52,9 +54,10 @@ export class StaticDataStore implements Store {
     const ids = [...new Set([...(prev?.ids ?? []), ...record.ids.filter(Boolean)])];
     // Only a request still waiting takes the new status: a callback that arrived first keeps its result.
     const status = prev && !WAITING.includes(prev.status) ? prev.status : record.status;
-    this.d.requests[record.key] = structuredClone({ ...record, status, ids });
+    this.d.requests[record.key] = structuredClone({ ...record, status, ids, attempts: prev?.attempts ?? record.attempts ?? 1 });
     // A callback that arrived before this reply was saved could not find the request then.
-    const early = await this.latestResult(ids);
+    // Only this reply's IDs: an earlier attempt's result must not settle a re-sent key.
+    const early = await this.latestResult(record.ids.filter(Boolean));
     const saved = this.d.requests[record.key];
     if (early && OPEN.includes(saved.status)) saved.status = early.status;
     for (const id of ids) this.d.index[id] = record.key;
@@ -82,7 +85,6 @@ export class StaticDataStore implements Store {
 export async function client(creds: IDataObject, store: Store, approved = false): Promise<Daraja> {
   const { Daraja } = await lib();
   const text = (k: string) => (typeof creds[k] === "string" && (creds[k] as string).trim()) || undefined;
-  const threshold = Number(creds.approvalThreshold ?? 0);
   return new Daraja({
     env: creds.environment === "production" ? "production" : "sandbox",
     consumerKey: text("consumerKey") ?? "",
@@ -93,7 +95,9 @@ export async function client(creds: IDataObject, store: Store, approved = false)
     securityCredential: text("securityCredential"),
     allowLiveMoneyMovement: creds.allowLiveMoneyMovement === true,
     readOnly: creds.readOnly === true,
-    approvalThreshold: threshold > 0 ? threshold : undefined,
+    // Every payout needs Approved: static data is saved only when an execution ends, so a crash after a
+    // send loses the reservation and an automatic rerun could pay twice. A human approval step stops that.
+    approvalThreshold: 0,
     allowedRecipients: text("allowedRecipients")?.split(","),
     // n8n has no prompt mid-run: approval comes from the node's Approved field, e.g. after a Wait/approval step.
     approve: () => approved,

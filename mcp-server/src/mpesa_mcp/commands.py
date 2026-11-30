@@ -29,6 +29,7 @@ import typer
 from rich.console import Console, Group
 from rich.json import JSON
 from rich.live import Live
+from rich.markup import escape
 from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.table import Table
@@ -139,7 +140,7 @@ def _fail(message: str, as_json: bool = False) -> None:
     if as_json:
         _print_json({"error": message})
     else:
-        err.print(f"[red]✗[/] {message}")
+        err.print(f"[red]✗[/] {escape(message)}")
     raise typer.Exit(1)
 
 
@@ -355,8 +356,13 @@ def mock(
         sim = Simulator(World(token_ttl=token_ttl, scenarios=rules), host, port)
     except OSError as exc:
         _fail(f"cannot listen on {host}:{port}: {exc}")
+    loopback = host in ("127.0.0.1", "localhost")
+    if not loopback:  # no auth, and it posts callbacks to any URL a request names
+        console.print(f"[yellow]Warning:[/] listening on {host} lets other machines use this simulator, "
+                      "including as a relay that POSTs to any URL. Use the default 127.0.0.1 unless you need this.")
+    local = sim.url if loopback else f"http://127.0.0.1:{sim.port}"  # the client accepts only loopback URLs
     console.print(f"[bold magenta]SIMULATED[/] M-Pesa listening on [bold]{sim.url}[/]\n"
-                  f"In another terminal: [cyan]export DARAJA_ENV=simulator DARAJA_SIMULATOR_URL={sim.url}[/]\n"
+                  f"In another terminal: [cyan]export DARAJA_ENV=simulator DARAJA_SIMULATOR_URL={local}[/]\n"
                   "Keys, shortcode 174379 and its passkey default automatically. Callbacks may be http://localhost. Ctrl+C stops.")
     try:
         sim.serve_forever()
@@ -738,7 +744,7 @@ HISTORY_CSV = ("key", "kind", "status", "created_at", "updated_at", "phone", "am
 
 def _csv_cell(value: Any) -> str:
     text = "" if value is None else str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@") else text  # no spreadsheet formulas
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text  # no spreadsheet formulas
 
 
 @app.command(rich_help_panel="Look up")
@@ -784,10 +790,10 @@ def history(
         table.add_column(col)
     for row in rows:
         res = row["result"] or {}
-        table.add_row(row["created_at"].replace("T", " ")[:19], row["key"], row["kind"],
+        table.add_row(row["created_at"].replace("T", " ")[:19], escape(row["key"]), escape(row["kind"]),
                       f"[{STATUS_STYLE.get(row['status'], 'white')}]{row['status']}[/]",
-                      "" if row["amount"] is None else str(row["amount"]), row["phone"] or "",
-                      res.get("receipt") or "")
+                      "" if row["amount"] is None else str(row["amount"]), escape(row["phone"] or ""),
+                      escape(res.get("receipt") or ""))
     console.print(table)
 
 

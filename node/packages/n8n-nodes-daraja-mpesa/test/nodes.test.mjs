@@ -8,7 +8,7 @@ const { MpesaDaraja, MpesaDarajaTrigger, MpesaDarajaApi } = require("../dist/ind
 
 const CREDS = { environment: "sandbox", consumerKey: "k", consumerSecret: "s", shortcode: "174379", passkey: "pk",
   initiatorName: "api", securityCredential: "cred", allowLiveMoneyMovement: false, readOnly: false,
-  approvalThreshold: 0, allowedRecipients: "" };
+  allowedRecipients: "" };
 const URL = "https://n8n.example.com/webhook/abc/callback";
 
 let calls;
@@ -45,7 +45,7 @@ function ctx({ params, creds = CREDS, staticData = {}, items = 1, body, query = 
 const run = (c) => new MpesaDaraja().execute.call(c);
 const stk = { operation: "stkPush", phone: "0712345678", amount: 10, accountReference: "order-1", description: "Test",
   idempotencyKey: "order-1", callbackUrl: URL };
-const b2c = { operation: "b2c", phone: "0712345678", amount: 500, remarks: "Refund", idempotencyKey: "r-1", callbackUrl: URL };
+const b2c = { operation: "b2c", phone: "0712345678", amount: 500, remarks: "Refund", idempotencyKey: "r-1", callbackUrl: URL, approved: true };
 
 test("package metadata points n8n at the built files", () => {
   const pkg = require("../package.json");
@@ -106,11 +106,10 @@ test("B2C sends the trigger URL as ResultURL and a timeout URL", async () => {
   assert.equal(sent.Occassion, "");
 });
 
-test("above the threshold a payout needs Approved", async () => {
-  const creds = { ...CREDS, approvalThreshold: 100 };
-  await assert.rejects(run(ctx({ params: b2c, creds })), /not approved.*approval step/s);
+test("every payout needs Approved, whatever the amount", async () => {
+  await assert.rejects(run(ctx({ params: { ...b2c, amount: 10, approved: false } })), /not approved.*approval step/s);
   assert.equal(calls.some((c) => c.path.includes("b2c")), false);
-  const [[item]] = await run(ctx({ params: { ...b2c, approved: true }, creds }));
+  const [[item]] = await run(ctx({ params: b2c }));
   assert.equal(item.json.status, "ACCEPTED");
 });
 

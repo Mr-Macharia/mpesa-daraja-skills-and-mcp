@@ -698,3 +698,56 @@ async def test_balance_wait_times_out_without_fallback(daraja, monkeypatch):
     status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
     out = await server.account_balance(wait=True)
     assert out.status == "UNKNOWN" and "No callback yet" in out.message and not status.called
+
+
+def test_parse_time_rejects_huge_day_count():
+    with pytest.raises(ValueError, match="too far back"):
+        server.parse_time("99999999999d")
+
+
+def test_config_repr_hides_secrets():
+    text = repr(Config(env="sandbox", consumer_key="KEY", consumer_secret="SECRETXYZ", passkey="PASSKEYXYZ",
+                       security_credential="CREDXYZ", callback_token="TOKXYZ"))
+    assert "KEY" in text and not any(s in text for s in ("SECRETXYZ", "PASSKEYXYZ", "CREDXYZ", "TOKXYZ"))
+
+
+@pytest.mark.parametrize(("value", "want"), [("Completed", "SUCCESS"), ("Failed", "FAILED"), ("Pending", None),
+                                             ("constructor", None)])
+def test_status_verdict(value, want):
+    verdict = server._status_verdict({"success": True, "parameters": {"TransactionStatus": value}})
+    assert (verdict and verdict[0]) == want
+
+
+async def test_wait_refuses_explicit_urls_even_with_receiver(daraja):
+    # Decision (F-12): an explicit result URL bypasses the built-in receiver, so a wait could never see it.
+    pay = daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    with pytest.raises(ValueError, match="don't pass result_url"):
+        await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-url", wait=True,
+                                 result_url="https://x.example/r")
+    assert not pay.called
+
+
+async def test_resent_key_waits_for_the_new_attempt(daraja):
+    from mpesa_mcp.receiver import record_callback
+    route = daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    first = await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-again")
+    ocid1 = first.ids["originator_conversation_id"]
+    record_callback(server.state(), "/mpesa/b2c/result", result_cb(2001, "AG_1", ocid1))
+    assert server.state().get_request("w-again").status == "FAILED"
+    route.respond(200, json={**B2C_ACK, "ConversationID": "AG_2"})
+    daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    task = deliver_later("/mpesa/b2c/result", result_cb(0, "AG_2", "oc-2"), delay=0.1)
+    out = await server.b2c_payment("254712345678", 100, "x", idempotency_key="w-again", wait=True)
+    await task
+    assert out.status == "SUCCESS" and out.result_code == "0" and route.call_count == 2
+
+
+async def test_reversal_without_ocid_falls_back_to_receipt(daraja):
+    daraja.post("/mpesa/reversal/v1/request").respond(200, json={"ConversationID": "AG_R", "ResponseCode": "0"})
+    status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=STATUS_ACK)
+    task = deliver_later("/mpesa/status/result",
+                         result_cb(0, "AG_S", "oc-s", {"TransactionStatus": "Reversed", "ReceiptNo": "PDU91HIVIT"}),
+                         delay=0.1)
+    out = await server.reverse_transaction("PDU91HIVIT", 200, "wrong payment", wait=True)
+    await task
+    assert out.status == "SUCCESS" and body(status)["TransactionID"] == "PDU91HIVIT"

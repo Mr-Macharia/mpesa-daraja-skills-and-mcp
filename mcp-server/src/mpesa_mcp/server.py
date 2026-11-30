@@ -384,8 +384,10 @@ async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
     try:
         resp = await send()
     except BaseException as exc:
-        if getattr(exc, "not_sent", False):  # nothing reached Daraja: release the key for a retry
-            st.save_request(key, kind, FAILED, {"error": str(exc)}, extra)
+        # Nothing reached Daraja (local validation, token, or a URL httpx refuses before connecting):
+        # release the key for a retry.
+        if getattr(exc, "not_sent", False) or isinstance(exc, httpx.UnsupportedProtocol | httpx.InvalidURL):
+            st.save_request(key, kind, FAILED, {"error": str(exc), "_ids": extra_ids or {}}, extra)
             raise
         if not isinstance(exc, DarajaError):
             # No answer: it may or may not have been processed.
@@ -399,7 +401,9 @@ async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
             st.save_request(key, kind, UNKNOWN, {"error": str(exc), "body": exc.body}, extra)
             raise RuntimeError(f"Gateway error HTTP {exc.status}, outcome UNKNOWN for '{key}': "
                                "query before retrying") from exc
-        st.save_request(key, kind, FAILED, exc.body, extra)  # Daraja answered: rejected, not processed
+        body = exc.body if isinstance(exc.body, dict) else {"response": exc.body}
+        # Daraja answered: rejected, not processed. _ids lets `mpesa check <key>` find the OCID.
+        st.save_request(key, kind, FAILED, {**body, "_ids": extra_ids or {}}, extra)
         raise
     ids = {**_ids_from(resp), **(extra_ids or {})}
     status = _ack_status(resp)
@@ -415,12 +419,17 @@ def _require_receiver(c: DarajaClient, *explicit_urls: str | None) -> None:
                          "(or run `mpesa dev`) and don't pass result_url/timeout_url.")
 
 
-def _status_verdict(parsed: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+# Querying the original receipt of a reversal: only "Reversed" proves the reversal went through.
+REVERSAL_BY_RECEIPT_SETTLED = {"Reversed": SUCCESS}
+
+
+def _status_verdict(parsed: dict[str, Any], settled: dict[str, str] = STATUS_SETTLED,
+                    ) -> tuple[str, dict[str, Any]] | None:
     """Map a Transaction Status Result onto the original request, or None if it doesn't settle it."""
     if not parsed.get("success"):
         return None  # the query itself failed (e.g. not found yet): original stays open
     params = parsed.get("parameters") or {}
-    status = STATUS_SETTLED.get(str(params.get("TransactionStatus") or ""))
+    status = settled.get(str(params.get("TransactionStatus") or ""))
     if not status:
         return None
     return status, {**parsed, "receipt": params.get("ReceiptNo") or parsed.get("transaction_id"),
@@ -439,9 +448,12 @@ async def _wait_for(sent: Outcome, timeout_s: int, query_status: bool) -> Outcom
         return sent
     ids = [rec.key, *rec.ids]
     ocid = (rec.response.get("_ids") or {}).get("originator_conversation_id")
+    # Query by OCID; a reversal without one queries its original receipt instead.
+    query = ({"original_conversation_id": ocid} if ocid else
+             {"transaction_id": rec.key.removeprefix("reversal:")} if rec.kind == "reversal" else None)
     started = time.monotonic()
     deadline = started + min(max(timeout_s, 10), STK_WAIT_MAX_S)
-    fallback_at = started + WAIT_FALLBACK_AFTER_S if query_status and ocid else None
+    fallback_at = started + WAIT_FALLBACK_AFTER_S if query_status and query else None
     status_ids: list[str] = []
     while time.monotonic() < deadline:
         if st.latest_result(ids):
@@ -449,15 +461,16 @@ async def _wait_for(sent: Outcome, timeout_s: int, query_status: bool) -> Outcom
         if fallback_at is not None and time.monotonic() >= fallback_at:
             fallback_at = None
             try:
-                q = await transaction_status(original_conversation_id=ocid)
+                q = await transaction_status(**query)
                 status_ids = [*q.ids.values(), q.idempotency_key or ""] if q.status == ACCEPTED else []
             except EXPECTED_ERRORS as exc:
                 log.warning("status fallback for %s failed: %s", rec.key, exc)
         if status_ids:
             found = st.latest_result(status_ids)
-            verdict = found and _status_verdict(found[1])
+            verdict = found and _status_verdict(
+                found[1], STATUS_SETTLED if ocid else REVERSAL_BY_RECEIPT_SETTLED)
             if verdict:
-                st.add_result(ids, *verdict)
+                st.add_result(rec.ids, *verdict)  # the current attempt's IDs, never the bare key
                 break
         await asyncio.sleep(WAIT_POLL_S)
     rec = st.get_request(rec.key) or rec
@@ -580,7 +593,10 @@ def parse_time(value: str | float | None, now: datetime | None = None) -> float 
     if text == "today":
         return now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     if m := re.fullmatch(r"(\d+)d", text):
-        return (now - timedelta(days=int(m.group(1)))).timestamp()
+        try:
+            return (now - timedelta(days=int(m.group(1)))).timestamp()
+        except OverflowError:
+            raise ValueError(f"Unrecognised time {value!r}; {m.group(1)} days is too far back") from None
     if re.fullmatch(r"\d+(\.\d+)?", text):
         return float(text)
     try:
@@ -794,10 +810,10 @@ async def c2b_simulate(
     command: Literal["CustomerPayBillOnline", "CustomerBuyGoodsOnline"] = "CustomerPayBillOnline",
     shortcode: str | None = None,
 ) -> Any:
-    """Simulate a customer C2B payment (SANDBOX ONLY). Register URLs first."""
+    """Simulate a customer C2B payment (sandbox or the local simulator only). Register URLs first."""
     c = client()
-    if c.config.env != "sandbox":
-        raise PermissionError("c2b_simulate only works in the sandbox")
+    if c.config.env not in ("sandbox", "simulator"):
+        raise PermissionError("c2b_simulate only works in the sandbox or the local simulator")
     return await _post(c, "/mpesa/c2b/v2/simulate", {
         "ShortCode": shortcode or c.config.shortcode,
         "CommandID": command,

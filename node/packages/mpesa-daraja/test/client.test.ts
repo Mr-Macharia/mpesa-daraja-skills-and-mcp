@@ -354,3 +354,78 @@ test("accountBalance wait returns the balances from the callback", async () => {
   const out = await d.accountBalance({ wait: true });
   assert.equal(out.status, "SUCCESS");
 });
+
+test("statusVerdict settles only on own, known TransactionStatus values", async () => {
+  const { statusVerdict } = await import("../src/client.ts");
+  const verdict = (v: string) => statusVerdict({ success: true, parameters: { TransactionStatus: v } } as any)?.[0];
+  assert.equal(verdict("Completed"), "SUCCESS");
+  assert.equal(verdict("Failed"), "FAILED");
+  assert.equal(verdict("Pending"), undefined);
+  assert.equal(verdict("constructor"), undefined);
+});
+
+test("a re-sent FAILED key waits for the new attempt, not the old result", async () => {
+  const f = fake({
+    "/mpesa/b2c/v3/paymentrequest": [() => [200, B2C_ACK], () => [200, { ...B2C_ACK, ConversationID: "AG_2" }]],
+    "/mpesa/transactionstatus/v1/query": () => [200, STATUS_ACK],
+  });
+  const d = client(f, { timing: { pollMs: 5, fallbackAfterMs: 5000 } });
+  const first = await d.b2cPayment(b2c("w-again", { wait: false }));
+  await d.handleCallback(resultCb(2001, "AG_1", first.ids.originator_conversation_id));
+  setTimeout(() => d.handleCallback(resultCb(0, "AG_2", "oc-2")), 30);
+  const out = await d.b2cPayment(b2c("w-again"));
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(out.result_code, "0");
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 2);
+});
+
+test("reversal wait with no OCID queries the original receipt", async () => {
+  const f = fake({ "/mpesa/reversal/v1/request": () => [200, { ConversationID: "AG_R", ResponseCode: "0" }],
+    "/mpesa/transactionstatus/v1/query": () => [200, STATUS_ACK] });
+  const d = client(f, waitTiming);
+  setTimeout(() => d.handleCallback(resultCb(0, "AG_S", "oc-s", { TransactionStatus: "Reversed", ReceiptNo: "PDU91HIVIT" })), 80);
+  const out = await d.reverseTransaction({ transactionId: "PDU91HIVIT", amount: 200, remarks: "wrong", wait: true });
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query")[0].body.TransactionID, "PDU91HIVIT");
+});
+
+test("listRequests counts attempts", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": [() => [400, { errorCode: "400.002.02", errorMessage: "bad" }], () => [200, B2C_ACK]] });
+  const d = client(f);
+  await assert.rejects(d.b2cPayment(b2c("att", { wait: false })));
+  await d.b2cPayment(b2c("att", { wait: false }));
+  const [row] = await d.listRequests();
+  assert.equal(row.attempts, 2);
+});
+
+test("a token failure after a 401 is FAILED and sends once", async () => {
+  const f = fake({
+    "/oauth/v1/generate": [() => [200, { access_token: "T1", expires_in: "3599" }], () => [503, {}]],
+    "/mpesa/b2c/v3/paymentrequest": () => [401, {}],
+  });
+  const d = client(f);
+  await assert.rejects(d.b2cPayment(b2c("k401", { wait: false })));
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 1);
+  assert.equal((await d.getResult("k401", false)).status, "FAILED");
+});
+
+test("a re-sent key ignores its earlier attempt: late callbacks, duplicates and a wait timeout", async () => {
+  const f = fake({
+    "/mpesa/b2c/v3/paymentrequest": [() => [200, B2C_ACK], () => [200, { ...B2C_ACK, ConversationID: "AG_2" }]],
+  });
+  const store = new MemoryStore();
+  const d = client(f, { store, timing: { pollMs: 5, fallbackAfterMs: 5000, maxWaitMs: 50 } });
+  const first = await d.b2cPayment(b2c("re", { wait: false }));
+  const old = first.ids.originator_conversation_id;
+  await d.handleCallback(resultCb(2001, "AG_1", old));
+  const sent = await d.b2cPayment(b2c("re", { wait: false }));
+  assert.equal(sent.status, "ACCEPTED");
+  await d.handleCallback(resultCb(2001, "AG_1", old)); // late duplicate for attempt 1
+  const dup = await d.b2cPayment(b2c("re", { wait: false }));
+  assert.equal(dup.status, "ACCEPTED");
+  assert.equal(dup.result_code, undefined);
+  const out = await d.waitFor(sent, 10);
+  assert.equal(out.status, "UNKNOWN");
+  assert.ok(await store.reserve("re", "b2c")); // a record comes back: no third send
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 2);
+});

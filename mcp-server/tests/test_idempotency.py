@@ -171,3 +171,66 @@ def test_callback_before_reply_keeps_its_result(case):
     assert st.get_request("k").status == case["stored"]
     st.save_request("k", "b2c", case["reply"], {}, ["AG_1"])  # a second save never undoes it
     assert st.get_request("k").status == case["stored"]
+
+
+async def test_token_failure_after_401_is_failed_and_sent_once(daraja, monkeypatch):  # noqa: F811
+    route = daraja.post(B2C).respond(401, json={})
+    calls = []
+
+    async def token(force=False):
+        calls.append(force)
+        if force:
+            raise DarajaError(503, {})
+        return "t"
+    monkeypatch.setattr(server.client(), "token", token)
+    with pytest.raises(DarajaError):
+        await server.b2c_payment("254712345678", 100, "Refund", idempotency_key="k401")
+    assert route.call_count == 1 and calls == [False, True]
+    assert server.state().get_request("k401").status == "FAILED"
+
+
+@pytest.mark.parametrize("error", [httpx.UnsupportedProtocol("no"), httpx.InvalidURL("bad")])
+async def test_url_refused_before_connect_is_failed(error, daraja):  # noqa: F811
+    async def send():
+        raise error
+    with pytest.raises(type(error)):
+        await server._send_once("b2c", "kurl", send)
+    assert server.state().get_request("kurl").status == "FAILED"
+    assert server.state().reserve("kurl", "b2c") is None
+
+
+def _failed_then_resent(st: Store) -> None:
+    """Attempt 1 (OCID A) FAILED by callback; attempt 2 (OCID B) re-armed and ACCEPTED."""
+    assert st.reserve("k", "b2c") is None
+    st.save_request("k", "b2c", "ACCEPTED", {"_ids": {"originator_conversation_id": "A"}}, ["A"])
+    st.add_result(["A"], "FAILED", {"success": False, "result_code": "2001"})
+    assert st.reserve("k", "b2c") is None
+    st.save_request("k", "b2c", "ACCEPTED", {"_ids": {"originator_conversation_id": "B"}}, ["B"])
+
+
+def test_resend_unlinks_the_earlier_attempt():
+    st = Store(":memory:")
+    _failed_then_resent(st)
+    rec = st.get_request("k")
+    assert rec.status == "ACCEPTED" and rec.ids == ["B"] and st.get_request("A") is None
+    st.add_result(["A"], "FAILED", {"success": False, "result_code": "2001"})  # late duplicate for attempt 1
+    assert st.get_request("k").status == "ACCEPTED" and st.reserve("k", "b2c") is not None
+
+
+async def test_wait_timeout_on_resent_key_stays_unknown(monkeypatch):
+    st = Store(":memory:")
+    monkeypatch.setattr(server, "state", lambda: st)
+    monkeypatch.setattr(server, "STK_WAIT_MAX_S", 0.05)
+    monkeypatch.setattr(server, "WAIT_POLL_S", 0.01)
+    assert st.reserve("k", "b2c") is None
+    st.save_request("k", "b2c", "ACCEPTED", {"_ids": {"originator_conversation_id": "A"}}, ["A"])
+    st.add_result(["A"], "FAILED", {"success": False, "result_code": "2001"})
+
+    async def send():
+        return {"ResponseCode": "0", "OriginatorConversationID": "B", "ConversationID": "CB"}
+    sent = await server._send_once("b2c", "k", send, {"originator_conversation_id": "B"})
+    dup = server._record_outcome(st.get_request("k"), duplicate=True)
+    assert sent.status == dup.status == "ACCEPTED" and dup.result_code is None  # F-28: no stale 2001
+    out = await server._wait_for(sent, timeout_s=10, query_status=False)
+    assert out.status == "UNKNOWN" and st.get_request("k").status == "UNKNOWN"
+    assert st.reserve("k", "b2c") is not None  # no third send
