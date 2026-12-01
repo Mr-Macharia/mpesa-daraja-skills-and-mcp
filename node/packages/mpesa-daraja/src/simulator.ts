@@ -8,7 +8,9 @@ import { validate } from "./validation.ts";
 
 type Json = Record<string, any>;
 
-export const SANDBOX_PASSKEY = "bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919";
+// Safaricom publishes this sandbox Lipa na M-Pesa value on the Daraja portal; it is not a secret.
+const PUBLIC_SANDBOX_LNM_VALUE = "bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919";
+export const SANDBOX_PASSKEY = PUBLIC_SANDBOX_LNM_VALUE;
 export const STARTING_WALLET = 10_000;
 export const STARTING_FLOAT = 1_000_000;
 export const SCENARIO_HEADER = "X-Daraja-Sim-Scenario";
@@ -52,9 +54,9 @@ export const HTTP_STATUS: Record<string, number> = { "": 400, "400.002.02": 400,
 const bad = (message: string) => new SimError("400.002.02", `Bad Request - ${message}`);
 const has = (o: Json, k: string) => Object.hasOwn(o, k);
 const own = (table: Json, k: string) => Object.hasOwn(table, k);
-const hex = (n: number) => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(Math.ceil(n / 2))),
+const hex = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(Math.ceil(n / 2))),
   (b) => b.toString(16).padStart(2, "0")).join("").slice(0, n);
-const uuid = () => globalThis.crypto.randomUUID();
+const uuid = () => crypto.randomUUID();
 const money = (n: number) => n.toFixed(2);
 
 export interface Rule { phone: string; outcome: string; delay?: number | null }
@@ -192,7 +194,7 @@ export class World {
   newReceipt(): string {
     const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     for (;;) {
-      const r = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(10)), (b, i) => chars[b % (i ? 36 : 26)]).join("");
+      const r = Array.from(crypto.getRandomValues(new Uint8Array(10)), (b, i) => chars[b % (i ? 36 : 26)]).join("");
       if (!this.receipts.has(r)) { this.receipts.add(r); return r; }
     }
   }

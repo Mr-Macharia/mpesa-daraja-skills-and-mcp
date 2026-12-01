@@ -1,6 +1,9 @@
 // Runs the built nodes (dist/) with a fake n8n context and a fake Daraja behind globalThis.fetch.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, test } from "node:test";
 
 const require = createRequire(import.meta.url);
@@ -52,6 +55,28 @@ test("package metadata points n8n at the built files", () => {
   assert.ok(pkg.keywords.includes("n8n-community-node-package"));
   for (const f of [...pkg.n8n.nodes, ...pkg.n8n.credentials]) require(`../${f}`);
   assert.equal(new MpesaDarajaApi().name, new MpesaDaraja().description.credentials[0].name);
+});
+
+test("the action node is usable as an AI Agent tool; the trigger is not", () => {
+  assert.equal(new MpesaDaraja().description.usableAsTool, true);
+  assert.equal(new MpesaDarajaTrigger().description.usableAsTool, undefined);
+});
+
+test("the built package has no runtime dependencies and runs without mpesa-daraja installed", async () => {
+  const pkg = require("../package.json");
+  assert.equal(pkg.dependencies, undefined);
+  // Copy dist/ where only n8n-workflow (the peer n8n provides) can be resolved.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "n8n-mpesa-"));
+  fs.cpSync(new globalThis.URL("../dist", import.meta.url), path.join(dir, "dist"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "node_modules"));
+  fs.symlinkSync(path.dirname(require.resolve("n8n-workflow/package.json")), path.join(dir, "node_modules", "n8n-workflow"));
+  try {
+    const { MpesaDaraja: Isolated } = createRequire(path.join(dir, "x.js"))("./dist/index.js");
+    const [[item]] = await new Isolated().execute.call(ctx({ params: stk }));
+    assert.equal(item.json.status, "ACCEPTED");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("STK push returns ACCEPTED, not paid, and sends the callback URL", async () => {

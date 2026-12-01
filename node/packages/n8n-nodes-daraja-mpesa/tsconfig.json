@@ -10,5 +10,5 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["credentials/**/*.ts", "nodes/**/*.ts", "index.ts"]
+  "include": ["credentials/**/*.ts", "nodes/**/*.ts", "index.ts", "n8n-globals.ts"]
 }

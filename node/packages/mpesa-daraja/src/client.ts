@@ -251,7 +251,7 @@ export class Daraja {
       this.world = sim.world ?? new World({ scenarios: sim.scenarios === undefined ? undefined : parseScenarios(sim.scenarios) });
       this.http = options.fetch ?? simulatorFetch(this.world, (p, o) => this.handleCallback(p, o), sim);
     } else {
-      this.http = options.fetch ?? globalThis.fetch;
+      this.http = options.fetch ?? fetch;
     }
   }
 

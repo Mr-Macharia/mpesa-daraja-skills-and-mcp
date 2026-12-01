@@ -85,6 +85,7 @@ export class MpesaDaraja implements INodeType {
     inputs: ["main"],
     outputs: ["main"],
     credentials: [{ name: "mpesaDarajaApi", required: true }],
+    usableAsTool: true,
     properties,
   };
 

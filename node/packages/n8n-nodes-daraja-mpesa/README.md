@@ -1,6 +1,6 @@
 # n8n-nodes-daraja-mpesa
 
-n8n community nodes for Safaricom M-Pesa Daraja, built on the [`mpesa-daraja`](https://www.npmjs.com/package/mpesa-daraja) Node library.
+n8n community nodes for Safaricom M-Pesa Daraja, built on the [`mpesa-daraja`](https://www.npmjs.com/package/mpesa-daraja) Node library. The library is bundled in, so the package has no runtime dependencies, and CI runs n8n's community-package scan on every change.
 
 - **M-Pesa Daraja**: STK Push, STK Push and Wait, STK Query, Get Result, B2C, B2B (Paybill, Till, KRA tax), Transaction Status, Account Balance, Reverse Transaction.
 - **M-Pesa Trigger**: starts a workflow when Daraja posts a callback, and replies to Daraja straight away.
@@ -20,6 +20,16 @@ Install in n8n: **Settings → Community Nodes → Install** → `n8n-nodes-dara
 - **Guardrails** on the credential: production is refused until **Allow Live Money Movement** is on; **Read Only**; **Allowed Recipients**; **Daily Budget** and **Monthly Budget** (whole shillings of B2C, B2B and tax payouts per EAT day and month; the **Get Spend** operation shows what is left); and every payout (B2C, B2B, reversal) needs **Approved** set to true, for example from a Wait or approval step. Never let an AI agent set it. Approval is required because of the crash limit below: it puts a human between a lost reservation and a second payment.
 - A trigger result with status `UNKNOWN` came from a queue timeout.
 
+## Use as an AI Agent tool
+
+**M-Pesa Daraja** can be attached to an n8n **AI Agent** node as a tool (the trigger cannot). The agent fills the fields from the conversation. Keep these out of its hands:
+
+- **Approved**: set it from a human approval step or fix it to false. An agent that can set it can pay anyone.
+- **Idempotency Key**: map it from your order or invoice ID, not from the agent, so a retry reuses the same key.
+- Report `ACCEPTED` to users as "sent", not "paid". Only Get Result, STK Query or Transaction Status confirms the outcome.
+
+On older self-hosted n8n versions, set `N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=true` to offer community nodes as tools.
+
 ## Limits
 
 Sent requests and callback results live in the workflow's static data. That store protects a key within one execution and across executions that run one after another. It does not protect against:
@@ -38,4 +48,12 @@ The trigger's URL ends in `/callback`, so it is accepted as a C2B Validation or 
 
 ```bash
 cd node && npm install && npm run build && npm test
+```
+
+To run n8n's scan locally, pack the package and scan the unpacked copy, as CI does (the scanner reads `npm pack --json`, whose output npm 12 changed, so use npm 10 or 11):
+
+```bash
+cd node && npm pack -w n8n-nodes-daraja-mpesa --pack-destination /tmp/n8n-scan
+tar xzf /tmp/n8n-scan/*.tgz -C /tmp/n8n-scan
+(cd /tmp/n8n-scan/package && "$OLDPWD/node_modules/.bin/scan-community-package" .)
 ```
