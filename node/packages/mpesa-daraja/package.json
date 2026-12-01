@@ -14,6 +14,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./simulator": {
+      "types": "./dist/simulator.d.ts",
+      "default": "./dist/simulator.js"
+    },
     "./ai": {
       "types": "./dist/ai.d.ts",
       "default": "./dist/ai.js"

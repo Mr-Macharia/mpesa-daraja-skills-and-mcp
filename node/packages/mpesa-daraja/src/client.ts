@@ -10,6 +10,7 @@ import { type Approver, type Guardrails, GuardrailError, guardMoney, guardPayout
 import {
   basicAuthHeader, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, stkPassword, timestamp, validateAmount,
 } from "./helpers.ts";
+import { parseScenarios, SANDBOX_PASSKEY, simulatorFetch, World } from "./simulator.ts";
 import { MemoryStore, OPEN_STATUSES, type RequestFilter, type RequestRecord, type Status, type Store } from "./store.ts";
 import { type Api, validate } from "./validation.ts";
 
@@ -25,7 +26,16 @@ function notSent<E>(exc: E): E {
 export const BASE_URLS = {
   sandbox: "https://sandbox.safaricom.co.ke",
   production: "https://api.safaricom.co.ke",
+  simulator: "https://simulator.invalid", // in-process: never leaves the process
 } as const;
+
+export type Env = keyof typeof BASE_URLS;
+
+// Missing simulator settings default to its own shortcode, passkey and initiator, as in mpesa_mcp/client.py.
+// The callback base is a placeholder: simulated callbacks go straight to handleCallback.
+const SIMULATOR_DEFAULTS: Partial<DarajaOptions> = { consumerKey: "simulator", consumerSecret: "simulator",
+  shortcode: "174379", passkey: SANDBOX_PASSKEY, initiatorName: "testapi", securityCredential: "simulator",
+  callbackBaseUrl: "https://simulator.invalid/hooks" };
 
 // Refresh a minute before expiry so in-flight requests never carry a dead token.
 const TOKEN_SAFETY_MARGIN_MS = 60_000;
@@ -54,6 +64,8 @@ export interface DarajaOptions extends Partial<Guardrails> {
   store?: Store;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** env "simulator" only: share a World, preload parsed scenario-file JSON, or change the callback delay (default 2000). */
+  simulator?: { world?: World; scenarios?: unknown; callbackDelayMs?: number };
   /** STK wait pacing in milliseconds; defaults suit real Daraja. */
   timing?: { pollMs?: number; queryAfterMs?: number; queryEveryMs?: number; fallbackAfterMs?: number; maxWaitMs?: number };
 }
@@ -85,6 +97,8 @@ export interface Outcome {
   result_code?: string;
   explanation?: string;
   raw?: Record<string, any>;
+  /** true when env is "simulator": no real money moved. */
+  simulated?: true;
 }
 
 export type TransactionType = "CustomerPayBillOnline" | "CustomerBuyGoodsOnline";
@@ -203,7 +217,9 @@ function outcome(key: string | undefined, kind: string, status: Reported, ids: R
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Daraja {
-  readonly env: "sandbox" | "production";
+  readonly env: Env;
+  /** The simulated world when env is "simulator". */
+  readonly world?: World;
   readonly baseUrl: string;
   readonly store: Store;
   private readonly opts: DarajaOptions;
@@ -215,14 +231,32 @@ export class Daraja {
 
   constructor(options: DarajaOptions) {
     const env = options.env ?? "sandbox";
-    if (!(env in BASE_URLS)) throw new Error(`env must be 'sandbox' or 'production', got '${env}'`);
+    if (!Object.hasOwn(BASE_URLS, env)) throw new Error(`env must be 'sandbox', 'production' or 'simulator', got '${env}'`);
+    if (env === "simulator") {
+      const given = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined && v !== ""));
+      options = { ...SIMULATOR_DEFAULTS, ...given } as DarajaOptions;
+    }
     if (!options.consumerKey || !options.consumerSecret) throw new Error("consumerKey and consumerSecret are required");
     this.env = env;
     this.baseUrl = BASE_URLS[env];
     this.opts = { ...options, callbackBaseUrl: options.callbackBaseUrl?.replace(/\/+$/, "") };
     this.guardrails = { ...options, env };
     this.store = options.store ?? new MemoryStore();
-    this.http = options.fetch ?? globalThis.fetch;
+    if (env === "simulator") {
+      const sim = options.simulator ?? {};
+      this.world = sim.world ?? new World({ scenarios: sim.scenarios === undefined ? undefined : parseScenarios(sim.scenarios) });
+      this.http = options.fetch ?? simulatorFetch(this.world, (p, o) => this.handleCallback(p, o), sim);
+    } else {
+      this.http = options.fetch ?? globalThis.fetch;
+    }
+  }
+
+  private label(): { simulated?: true } {
+    return this.env === "simulator" ? { simulated: true } : {};
+  }
+
+  private outcome(...args: Parameters<typeof outcome>): Outcome {
+    return { ...outcome(...args), ...this.label() };
   }
 
   /** Build from DARAJA_* environment variables (the same names as the MCP server). */
@@ -233,7 +267,7 @@ export class Daraja {
       throw new Error(`DARAJA_APPROVAL_THRESHOLD must be whole shillings, got '${threshold}'`);
     }
     return new Daraja({
-      env: (get("DARAJA_ENV")?.toLowerCase() ?? "sandbox") as "sandbox" | "production",
+      env: (get("DARAJA_ENV")?.toLowerCase() ?? "sandbox") as Env,
       consumerKey: get("DARAJA_CONSUMER_KEY") ?? "",
       consumerSecret: get("DARAJA_CONSUMER_SECRET") ?? "",
       shortcode: get("DARAJA_SHORTCODE"),
@@ -337,7 +371,7 @@ export class Daraja {
     const { _ids, ...response } = rec.response;
     const ids = (_ids as Record<string, string>) ?? idsFrom(rec.response);
     const status: Reported = rec.status === "SENDING" ? "UNKNOWN" : rec.status; // sent, reply never saved (crash)
-    return outcome(rec.key, rec.kind, status, ids, found?.parsed ?? response, duplicate, found?.parsed);
+    return this.outcome(rec.key, rec.kind, status, ids, found?.parsed ?? response, duplicate, found?.parsed);
   }
 
   /**
@@ -374,7 +408,7 @@ export class Daraja {
     const ids = { ...idsFrom(resp), ...extraIds };
     const status = ackStatus(resp);
     await this.store.saveRequest({ key, kind, status, response: { ...resp, _ids: ids }, ids: Object.values(ids) });
-    return outcome(key, kind, status, ids, resp);
+    return this.outcome(key, kind, status, ids, resp);
   }
 
   // ---------------------------------------------------------------- auth, results
@@ -414,7 +448,7 @@ export class Daraja {
       return this.recordOutcome(rec, false);
     }
     const found = await this.store.latestResult([id]);
-    if (found) return outcome(undefined, found.parsed.kind, found.status as Reported /* results are never SENDING */, { id }, found.parsed, false, found.parsed);
+    if (found) return this.outcome(undefined, found.parsed.kind, found.status as Reported /* results are never SENDING */, { id }, found.parsed, false, found.parsed);
     return { status: "UNKNOWN", duplicate: false, ids: { id },
       message: "No request or callback with this ID in this store. If it was sent elsewhere, use stkQuery or transactionStatus." };
   }
@@ -562,11 +596,11 @@ export class Daraja {
     const ids = { checkout_request_id: checkoutRequestId };
     const known = await this.store.latestResult([checkoutRequestId]);
     if (known && (known.status === "SUCCESS" || known.status === "FAILED")) {
-      return outcome(undefined, "stk", known.status, ids, known.parsed, false, known.parsed);
+      return this.outcome(undefined, "stk", known.status, ids, known.parsed, false, known.parsed);
     }
     const [parsed, reply] = await this.stkQueryOnce(checkoutRequestId);
-    if (parsed) return outcome(undefined, "stk", parsed.success ? "SUCCESS" : "FAILED", ids, parsed, false, parsed);
-    return { status: "ACCEPTED", duplicate: false, ids, raw: reply && typeof reply === "object" ? reply : { response: reply },
+    if (parsed) return this.outcome(undefined, "stk", parsed.success ? "SUCCESS" : "FAILED", ids, parsed, false, parsed);
+    return { ...this.label(), status: "ACCEPTED", duplicate: false, ids, raw: reply && typeof reply === "object" ? reply : { response: reply },
       message: `Safaricom says: ${reply?.errorMessage ?? "not final yet"}. Ask again in about 15 seconds.` };
   }
 
@@ -583,7 +617,7 @@ export class Daraja {
 
   /** Simulate a customer C2B payment. Sandbox only. */
   async c2bSimulate(a: { amount: number; phone?: string; billRef?: string; command?: TransactionType; shortcode?: string }) {
-    if (this.env !== "sandbox") throw new GuardrailError("c2bSimulate only works in the sandbox");
+    if (this.env === "production") throw new GuardrailError("c2bSimulate only works in the sandbox or simulator");
     const command = a.command ?? "CustomerPayBillOnline";
     return this.post("/mpesa/c2b/v2/simulate", {
       ShortCode: a.shortcode ?? this.opts.shortcode, CommandID: command, Amount: validateAmount(a.amount),
@@ -668,7 +702,7 @@ export class Daraja {
     const ids = idsFrom(resp);
     const status = ackStatus(resp);
     await this.store.saveRequest({ key, kind, status, response: { ...resp, _ids: ids }, ids: Object.values(ids) });
-    const sent = outcome(key, kind, status, ids, resp);
+    const sent = this.outcome(key, kind, status, ids, resp);
     return w.wait ? this.waitFor(sent, w.timeoutS) : sent;
   }
 

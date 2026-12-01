@@ -7,6 +7,7 @@ import {
   correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
   stkPassword, timestamp, validate, validateAmount,
 } from "../src/index.ts";
+import { MAGIC_PHONES, OUTCOMES, parseScenarios, SANDBOX_PASSKEY, STARTING_WALLET, World } from "../src/simulator.ts";
 
 const load = (name: string) => JSON.parse(readFileSync(new URL(`../../../../shared/fixtures/${name}`, import.meta.url), "utf8"));
 
@@ -108,4 +109,45 @@ describe("history", () => {
     test(`invalid ${JSON.stringify(bad)}`, async () => assert.rejects((await seeded()).listRequests(bad)));
   }
   for (const c of data.masking) test(`mask ${JSON.stringify(c.input)}`, () => assert.equal(maskPhone(c.input), c.masked));
+});
+
+describe("scenarios", () => {
+  const data = load("scenarios.json");
+  test("outcome table and magic phones match", () => {
+    assert.deepEqual(Object.keys(OUTCOMES).sort(), Object.keys(data.outcomes).sort());
+    for (const [name, c] of Object.entries<any>(data.outcomes)) {
+      assert.deepEqual(OUTCOMES[name], [c.result_code, c.result_desc, c.callbacks], name);
+    }
+    assert.deepEqual(MAGIC_PHONES, data.magic_phones);
+  });
+  for (const c of data.selection) {
+    test(`selection: ${c.name}`, () => {
+      let picked;
+      try {
+        picked = new World({ scenarios: parseScenarios({ rules: c.rules ?? [] }) }).pick(c.phone, c.header);
+      } catch (exc: any) {
+        assert.ok(c.error, `unexpected error ${exc.message}`);
+        assert.ok((exc.body?.errorMessage ?? exc.message).includes(c.error), exc.message);
+        return;
+      }
+      assert.equal(c.error, undefined);
+      assert.deepEqual(picked, [c.outcome, c.delay]);
+    });
+  }
+  for (const [name, c] of Object.entries<any>(data.outcomes)) {
+    if (c.result_code === null) continue;
+    test(`STK outcome moves money only when expected: ${name}`, () => {
+      const w = new World();
+      const ts = timestamp();
+      const body = { BusinessShortCode: "174379", Password: stkPassword("174379", SANDBOX_PASSKEY, ts), Timestamp: ts,
+        TransactionType: "CustomerPayBillOnline", Amount: 100, PartyA: "254712345678", PartyB: "174379",
+        PhoneNumber: "254712345678", CallBackURL: "https://x.test/cb", AccountReference: "ref", TransactionDesc: "d" };
+      const checkout = w.stkPush(body, name).CheckoutRequestID;
+      const cb = w.settleStk(checkout).Body.stkCallback;
+      assert.deepEqual([cb.ResultCode, cb.ResultDesc], [c.result_code, c.result_desc]);
+      assert.equal("CallbackMetadata" in cb, c.moves_money);
+      w.settleStk(checkout); // settling twice never moves money twice
+      assert.equal(STARTING_WALLET - w.customer("254712345678").balance, c.moves_money ? 100 : 0);
+    });
+  }
 });

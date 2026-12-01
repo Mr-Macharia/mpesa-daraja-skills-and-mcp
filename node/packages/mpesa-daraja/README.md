@@ -110,6 +110,18 @@ const { text } = await generateText({
 
 The guardrails apply to agent calls too. A payout above the threshold calls your `approve` function, never the model.
 
+## Simulator
+
+Try everything with no Daraja account and no server. `env: "simulator"` (or `DARAJA_ENV=simulator` with `fromEnv`) runs an in-process copy of the `mpesa mock` world. Customers start with KES 10,000, shortcodes with KES 1,000,000, and money really moves between them. Callbacks go straight to `handleCallback`, so `wait` works without a webhook. Every result carries `simulated: true`. No real money moves.
+
+```ts
+const mpesa = new Daraja({ env: "simulator", consumerKey: "", consumerSecret: "" }); // defaults: shortcode 174379, sandbox passkey
+const paid = await mpesa.stkPushAndWait({ phone: "0712345678", amount: 100, accountReference: "order-1" });
+// paid.status === "SUCCESS"; mpesa.world.customers["254712345678"].balance === 9900
+```
+
+Pick outcomes with the magic phones (`254700001032` cancelled, `254700001037` unreachable, `254700002001` wrong PIN, `254700000001` insufficient funds, `254700000002` duplicate callback, `254700000003` no callback, `254700000004` queue timeout). You can also pass a scenario file's parsed JSON as `simulator: { scenarios }`, or send the `X-Daraja-Sim-Scenario` header. The rules are the same as `shared/fixtures/scenarios.json`. `simulator.callbackDelayMs` (default 2000) sets how long callbacks take. The core (`mpesa-daraja/simulator`) has no Node-only imports, so it runs in a browser too.
+
 ## Offline helpers
 
 `normalizePhone`, `validateAmount`, `timestamp` (EAT), `stkPassword`, `validate(api, body)`, `parseCallback`, `explainCode`.

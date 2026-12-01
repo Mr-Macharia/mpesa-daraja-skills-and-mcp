@@ -10,7 +10,7 @@ import type { Store } from "./store.ts";
 export type Approver = (summary: string) => boolean | Promise<boolean>;
 
 export interface Guardrails {
-  env: "sandbox" | "production";
+  env: "sandbox" | "production" | "simulator";
   /** Production charges and payouts are refused unless this is true. */
   allowLiveMoneyMovement?: boolean;
   /** Refuse every call that moves money. */

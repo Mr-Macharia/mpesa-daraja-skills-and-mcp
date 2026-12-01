@@ -19,7 +19,7 @@ or call `mpesa_setup_status` with the MCP server.
 
 - If `DARAJA_ENV` is `production`, **stop**. Say: "Lessons run in the sandbox only. Set `DARAJA_ENV=sandbox` with sandbox keys, then we'll continue." Do not run any call.
 - If the learner pastes keys that look like production keys, or says they are, refuse to use them and tell them to rotate any secret they pasted into a chat.
-- No keys yet: start with lesson F2 in [lessons.md](lessons.md), which walks through creating a sandbox app.
+- No keys yet: start with lesson F2 in [lessons.md](lessons.md), which walks through creating a sandbox app. Or, to try calls first, use the local simulator: `mpesa mock` plus `DARAJA_ENV=simulator`. Say its results are `SIMULATED`, not sandbox.
 - Never print a consumer secret, passkey or initiator password, even sandbox ones.
 
 Sandbox money is not real, so the learner can make mistakes freely. Say so once.

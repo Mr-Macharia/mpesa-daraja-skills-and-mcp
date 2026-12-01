@@ -194,7 +194,18 @@ The agent calls `mpesa_check_credentials`, then `mpesa_stk_push_and_wait`, and a
 
 Everything starts in the **sandbox**. No real money moves until you opt in.
 
-No Safaricom account yet? Run `mpesa mock` and set `DARAJA_ENV=simulator`; every result is labelled `SIMULATED`. These phone numbers pick an outcome:
+### Try it with no Safaricom account
+
+The local simulator needs no keys and no tunnel. Every result is labelled `SIMULATED`, and no real money moves.
+
+```bash
+uvx mpesa-daraja-mcp mock                               # terminal 1: leave it running
+export DARAJA_ENV=simulator                             # terminal 2
+export DARAJA_CALLBACK_BASE_URL=http://localhost:8787
+uvx mpesa-daraja-mcp pay stk 254712345678 1             # SUCCESS, with a SIMULATED note
+```
+
+For an agent, add `DARAJA_ENV=simulator`, `DARAJA_CALLBACK_LISTEN=127.0.0.1:8787` and `DARAJA_CALLBACK_BASE_URL=http://127.0.0.1:8787` to the MCP server's settings. These phone numbers pick an outcome:
 
 | Phone | Outcome |
 |---|---|
@@ -206,7 +217,7 @@ No Safaricom account yet? Run `mpesa mock` and set `DARAJA_ENV=simulator`; every
 | `254700000003` | Paid, no callback (use STK Query) |
 | `254700000004` | Queue timeout (B2C and other async APIs) |
 
-Any other number pays. `mpesa mock --scenarios file.json` takes `{"rules": [{"phone": "2547…", "outcome": "cancelled", "delay": 5}]}`, and tests can send the header `X-Daraja-Sim-Scenario: <outcome>`.
+Any other number pays. `mpesa mock --scenarios file.json` takes `{"rules": [{"phone": "2547…", "outcome": "cancelled", "delay": 5}]}`, and tests can send the header `X-Daraja-Sim-Scenario: <outcome>`. Full guide, including Node: [docs/simulator.md](docs/simulator.md).
 
 ## How it works
 
@@ -301,6 +312,7 @@ Run <code>uvx mpesa-daraja-mcp status</code>. It lists missing settings and re-t
 | [node/packages/n8n-nodes-daraja-mpesa](node/packages/n8n-nodes-daraja-mpesa) | n8n community nodes and the M-Pesa Trigger |
 | [mcp-server/README.md](mcp-server/README.md) | Every tool and setting, the callback receiver, toolsets |
 | [skills/README.md](skills/README.md) | The skill catalogue, and why each skill is built the way it is |
+| [docs/simulator.md](docs/simulator.md) | The local M-Pesa simulator: no account, magic phones, scenario files |
 | [docs/](docs/README.md) | How Daraja works: transaction types, callbacks, OAuth, credentials, sandbox |
 | [AGENTS.md](AGENTS.md) | Rules for AI agents working on M-Pesa code or on this repo |
 
