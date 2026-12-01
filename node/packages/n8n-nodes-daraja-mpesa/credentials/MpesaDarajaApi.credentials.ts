@@ -34,11 +34,11 @@ export class MpesaDarajaApi implements ICredentialType {
     },
     {
       displayName: "Daily Budget (KES)", name: "dailyBudget", type: "string", default: "",
-      description: "Whole shillings of B2C, B2B and tax payouts per EAT day. Going over needs Approved. Empty means no limit. Counted within one execution only.",
+      description: "Whole shillings of B2C, B2B and tax payouts per EAT day. Going over needs Approved. Empty means no limit. Counts payouts saved by earlier executions; parallel executions each hold a copy and can go over (see README Limits).",
     },
     {
       displayName: "Monthly Budget (KES)", name: "monthlyBudget", type: "string", default: "",
-      description: "Whole shillings of B2C, B2B and tax payouts per EAT month. Going over needs Approved. Empty means no limit. Counted within one execution only.",
+      description: "Whole shillings of B2C, B2B and tax payouts per EAT month. Going over needs Approved. Empty means no limit. Counts payouts saved by earlier executions; parallel executions each hold a copy and can go over (see README Limits).",
     },
   ];
 

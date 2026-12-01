@@ -52,7 +52,7 @@ export class StaticDataStore implements Store {
     return undefined;
   }
 
-  /** Budgets hold within one execution only, like reservations (see reserve). */
+  /** Spend from saved executions counts; parallel executions hold separate copies and miss each other (README Limits). */
   async spent(now = Date.now() / 1000) {
     return (await lib()).spentIn(Object.values(this.d.requests), now);
   }
