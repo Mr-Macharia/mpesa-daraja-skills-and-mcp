@@ -161,7 +161,7 @@ test("agent tools: errors are data, read-only hides money tools", async () => {
   const f = fake({});
   const d = client(f);
   const tools = mpesaTools(d);
-  assert.equal(tools.length, 13);
+  assert.equal(tools.length, 14);
   assert.ok(mpesaTools(d, { readOnly: true }).every((t) => !t.movesMoney));
   const phone = tools.find((t) => t.name === "normalize_phone")!;
   assert.deepEqual(await phone.execute({ phone: "0712345678" }), { input: "0712345678", msisdn: "254712345678" });
@@ -428,4 +428,69 @@ test("a re-sent key ignores its earlier attempt: late callbacks, duplicates and 
   assert.equal(out.status, "UNKNOWN");
   assert.ok(await store.reserve("re", "b2c")); // a record comes back: no third send
   assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 2);
+});
+
+test("budgets: over refuses, approve sends, no approver refuses, FAILED releases", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": [() => [200, B2C_ACK], () => [400, { errorCode: "400.002.02" }],
+    () => [200, B2C_ACK], () => [200, B2C_ACK]] });
+  const asked: string[] = [];
+  let yes = false;
+  const d = client(f, { dailyBudget: 1000, approve: (s: string) => (asked.push(s), yes) });
+  const pay = (key: string, amount: number) => d.b2cPayment({ phone: "0712345678", amount, remarks: "r", idempotencyKey: key });
+  await pay("b-1", 600);
+  await assert.rejects(pay("b-2", 401), /not approved/);
+  assert.match(asked[0], /over DARAJA_DAILY_BUDGET \(KES 1,000\)/);
+  await assert.rejects(pay("b-3", 400)); // Daraja rejects: FAILED, released
+  await pay("b-4", 400); // 600 + 400 = exactly the limit
+  yes = true;
+  await pay("b-5", 50);
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 4);
+  const out = await d.spend();
+  assert.equal(out.days[0].amount, 1050);
+  assert.deepEqual(out.budgets.daily, { limit: 1000, spent: 1050, remaining: 0 });
+  await assert.rejects(client(f, { dailyBudget: 1 }).b2cPayment({ phone: "0712345678", amount: 10, remarks: "r",
+    idempotencyKey: "b-6" }), /Raise the budget, or pass approve/);
+});
+
+test("budgets: two concurrent payouts cannot overspend", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": [() => [200, B2C_ACK], () => [200, B2C_ACK]] });
+  const d = client(f, { dailyBudget: 1000 });
+  const pay = (key: string) => d.b2cPayment({ phone: "0712345678", amount: 600, remarks: "r", idempotencyKey: key });
+  const results = await Promise.allSettled([pay("c-1"), pay("c-2")]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.match(String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason), /Nothing was sent/);
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 1);
+});
+
+test("budgets: a store without spent() is refused, spend tool is read-only", () => {
+  const { spent: _, ...bare } = Object.getOwnPropertyDescriptors(MemoryStore.prototype);
+  const store = Object.create(Object.prototype, bare);
+  assert.throws(() => client(fake({}), { monthlyBudget: 5, store }), /need a store with spent/);
+  const tool = mpesaTools(client(fake({})), { readOnly: true }).find((t) => t.name === "spend");
+  assert.equal(tool?.movesMoney, false);
+});
+
+test("budgets: a numeric-string amount is validated first and still counts (F-68)", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": [() => [200, B2C_ACK], () => [200, B2C_ACK]] });
+  const d = client(f, { dailyBudget: 1000 });
+  await d.b2cPayment({ phone: "0712345678", amount: "600" as unknown as number, remarks: "r", idempotencyKey: "s-1" });
+  await assert.rejects(d.b2cPayment({ phone: "0712345678", amount: 600, remarks: "r", idempotencyKey: "s-2" }), /DARAJA_DAILY_BUDGET/);
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 1);
+  assert.equal(f.of("/mpesa/b2c/v3/paymentrequest")[0].body.Amount, 600);
+  assert.equal((await d.spend()).days[0].amount, 600);
+});
+
+test("budgets: tax is refused over budget, b2b is counted, a reversal is not (F-70)", async () => {
+  const ack = () => [200, { ConversationID: "AG_2", OriginatorConversationID: "o2", ResponseCode: "0" }] as [number, unknown];
+  const f = fake({ "/mpesa/b2b/v1/paymentrequest": ack, "/mpesa/b2b/v1/remittax": ack, "/mpesa/reversal/v1/request": ack });
+  const d = client(f, { dailyBudget: 1000 });
+  await d.b2bPayment({ receiverShortcode: "600001", amount: 700, accountReference: "INV-1", idempotencyKey: "b2b-1" });
+  await d.reverseTransaction({ transactionId: "NLJ7RT61SV", amount: 900, remarks: "mistake" });
+  await assert.rejects(d.b2bPayment({ receiverShortcode: "", amount: 400, accountReference: "PRN1", command: "PayTaxToKRA" }),
+    /DARAJA_DAILY_BUDGET/);
+  assert.equal(f.of("/mpesa/b2b/v1/remittax").length, 0);
+  const out = await d.spend();
+  assert.deepEqual(out.kinds.map((k) => [k.kind, k.amount]), [["b2b", 700]]);
+  await assert.rejects(d.spend({ since: "abc" as unknown as number }), /Unix seconds/); // F-69
+  await assert.rejects(d.spend({ since: 10, until: 5 }), /after since/);
 });

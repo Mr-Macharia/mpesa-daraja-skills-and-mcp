@@ -6,7 +6,9 @@
 import { randomUUID } from "node:crypto";
 
 import { explainCode } from "./codes.ts";
-import { type Approver, type Guardrails, GuardrailError, guardMoney, guardPayout } from "./guardrails.ts";
+import {
+  type Approver, BudgetExceededError, budgets, type Guardrails, GuardrailError, guardMoney, guardPayout, periodStarts,
+} from "./guardrails.ts";
 import {
   basicAuthHeader, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, stkPassword, timestamp, validateAmount,
 } from "./helpers.ts";
@@ -242,6 +244,8 @@ export class Daraja {
     this.opts = { ...options, callbackBaseUrl: options.callbackBaseUrl?.replace(/\/+$/, "") };
     this.guardrails = { ...options, env };
     this.store = options.store ?? new MemoryStore();
+    // A custom store without spent() would skip the budget check without saying so.
+    if (budgets(this.guardrails) && !this.store.spent) throw new Error("dailyBudget/monthlyBudget need a store with spent() and budget checks in reserve()");
     if (env === "simulator") {
       const sim = options.simulator ?? {};
       this.world = sim.world ?? new World({ scenarios: sim.scenarios === undefined ? undefined : parseScenarios(sim.scenarios) });
@@ -262,10 +266,11 @@ export class Daraja {
   /** Build from DARAJA_* environment variables (the same names as the MCP server). */
   static fromEnv(env: Record<string, string | undefined> = process.env, overrides: Partial<DarajaOptions> = {}): Daraja {
     const get = (n: string) => env[n]?.trim() || undefined;
-    const threshold = get("DARAJA_APPROVAL_THRESHOLD");
-    if (threshold && !/^\d+$/.test(threshold)) {
-      throw new Error(`DARAJA_APPROVAL_THRESHOLD must be whole shillings, got '${threshold}'`);
-    }
+    const kes = (n: string) => {
+      const v = get(n);
+      if (v && !/^\d+$/.test(v)) throw new Error(`${n} must be whole shillings, got '${v}'`);
+      return v ? Number(v) : undefined;
+    };
     return new Daraja({
       env: (get("DARAJA_ENV")?.toLowerCase() ?? "sandbox") as Env,
       consumerKey: get("DARAJA_CONSUMER_KEY") ?? "",
@@ -277,7 +282,9 @@ export class Daraja {
       callbackBaseUrl: get("DARAJA_CALLBACK_BASE_URL"),
       allowLiveMoneyMovement: get("DARAJA_ALLOW_LIVE_MONEY_MOVEMENT") === "true",
       readOnly: ["1", "true", "yes"].includes(get("DARAJA_READ_ONLY")?.toLowerCase() ?? ""),
-      approvalThreshold: threshold ? Number(threshold) : undefined,
+      approvalThreshold: kes("DARAJA_APPROVAL_THRESHOLD"),
+      dailyBudget: kes("DARAJA_DAILY_BUDGET"),
+      monthlyBudget: kes("DARAJA_MONTHLY_BUDGET"),
       allowedRecipients: get("DARAJA_ALLOWED_RECIPIENTS")?.split(","),
       ...overrides,
     });
@@ -378,8 +385,16 @@ export class Daraja {
    * Send at most once per idempotency key (FAILED requests may be re-sent). The key is reserved (SENDING)
    * before the request leaves, so racing calls and a crash between send and save never send twice.
    */
-  private async sendOnce(kind: string, key: string, send: () => Promise<any>, extraIds: Record<string, string> = {}): Promise<Outcome> {
-    const previous = await this.store.reserve(key, kind);
+  private async sendOnce(kind: string, key: string, send: () => Promise<any>, extraIds: Record<string, string> = {},
+    ledger: { amount?: number; recipient?: string | null; overBudgetOk?: boolean } = {}): Promise<Outcome> {
+    let previous: RequestRecord | undefined;
+    try {
+      previous = await this.store.reserve(key, kind, { ...ledger, budgets: budgets(this.guardrails) });
+    } catch (exc) {
+      // Another payout used the budget after guardPayout checked it.
+      if (exc instanceof BudgetExceededError) throw new GuardrailError(`${exc.message} Nothing was sent.`);
+      throw exc;
+    }
     if (previous) return this.recordOutcome(previous, true);
     const extra = Object.values(extraIds);
     let resp: any;
@@ -471,6 +486,40 @@ export class Daraja {
           receipt: p.receipt ?? p.transaction_id ?? null } : null,
       };
     }));
+  }
+
+  /**
+   * Payouts counted as spent (B2C, B2B, tax; not FAILED), totalled per EAT day, month and kind, plus what is
+   * left of the budgets. since inclusive, until exclusive (Unix seconds). fee sums only fees Daraja reported.
+   */
+  async spend(filter: { since?: number; until?: number; kind?: string } = {}) {
+    if (!this.store.ledger || !this.store.spent) throw new Error("This store has no ledger/spent; add them to use spend.");
+    for (const name of ["since", "until"] as const) {
+      const v = filter[name];
+      if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v))) throw new Error(`${name} must be Unix seconds, got ${JSON.stringify(v)}`);
+    }
+    if (filter.since !== undefined && filter.until !== undefined && filter.until <= filter.since) throw new Error("until must be after since");
+    type Total = Record<string, string | number>;
+    const groups: Record<"days" | "months" | "kinds", Map<string, Total>> = { days: new Map(), months: new Map(), kinds: new Map() };
+    for (const r of await this.store.ledger(filter)) {
+      const day = new Date(periodStarts(r.createdAt).daily * 1000 + 3 * 3600_000).toISOString().slice(0, 10);
+      for (const [g, label, name] of [["days", "date", day], ["months", "month", day.slice(0, 7)], ["kinds", "kind", r.kind]] as const) {
+        let t = groups[g].get(name);
+        if (!t) groups[g].set(name, t = { [label]: name, amount: 0, fee: 0, count: 0, unknown_fee_count: 0 });
+        (t.amount as number) += r.amount;
+        (t.count as number) += 1;
+        if (r.fee === null) (t.unknown_fee_count as number) += 1;
+        else (t.fee as number) += r.fee;
+      }
+    }
+    const spent = await this.store.spent();
+    const limits = budgets(this.guardrails) ?? {};
+    return {
+      since: filter.since ?? null, until: filter.until ?? null,
+      days: [...groups.days.values()], months: [...groups.months.values()], kinds: [...groups.kinds.values()],
+      budgets: Object.fromEntries(Object.entries(limits).map(([p, limit]) =>
+        [p, { limit, spent: spent[p as "daily"], remaining: Math.max(limit - spent[p as "daily"], 0) }])),
+    };
   }
 
   // ---------------------------------------------------------------- STK Push
@@ -635,8 +684,10 @@ export class Daraja {
     if (!a.idempotencyKey) throw new Error("idempotencyKey is required for B2C (e.g. 'refund-order-1042')");
     const msisdn = normalizePhone(a.phone);
     const what = a.refundOf ? `Refund of ${a.refundOf}` : "Payout";
-    await guardPayout(this.guardrails, this.store, a.idempotencyKey, a.amount, msisdn,
-      `${what}: KES ${a.amount.toLocaleString("en-KE")} to ${msisdn}`);
+    // Validated before any guard, so the budget sums and records a number (a string like "600" would not count).
+    const amount = validateAmount(a.amount, 10);
+    const over = await guardPayout(this.guardrails, this.store, a.idempotencyKey, amount, msisdn,
+      `${what}: KES ${amount.toLocaleString("en-KE")} to ${msisdn}`, "b2c");
     const [name, cred] = this.initiator();
     const command = a.command ?? "BusinessPayment";
     const path = command === "BusinessPayToPochi" ? "/mpesa/b2pochi/v1/paymentrequest" : "/mpesa/b2c/v3/paymentrequest";
@@ -646,7 +697,7 @@ export class Daraja {
       InitiatorName: name,
       SecurityCredential: cred,
       CommandID: command,
-      Amount: validateAmount(a.amount, 10),
+      Amount: amount,
       PartyA: a.partyA ?? this.opts.shortcode,
       PartyB: msisdn,
       Remarks: (a.refundOf ? `Refund ${a.refundOf} ${a.remarks}` : a.remarks).slice(0, 100) || "Payment",
@@ -654,7 +705,8 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/b2c/result"),
       Occassion: (a.occasion ?? "").slice(0, 100), // Daraja's spelling
     };
-    const sent = await this.sendOnce("b2c", a.idempotencyKey, () => this.post(path, body), { originator_conversation_id: ocid });
+    const sent = await this.sendOnce("b2c", a.idempotencyKey, () => this.post(path, body), { originator_conversation_id: ocid },
+      { amount, recipient: msisdn, overBudgetOk: over });
     return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
 
@@ -672,8 +724,10 @@ export class Daraja {
     }
     guardMoney(this.guardrails);
     if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
-    await guardPayout(this.guardrails, this.store, key, a.amount, receiver,
-      `Payment: KES ${a.amount.toLocaleString("en-KE")} to ${receiver} (${a.accountReference})`);
+    const kind = command === "PayTaxToKRA" ? "tax" : "b2b";
+    const amount = validateAmount(a.amount); // before any guard, as in b2cPayment
+    const over = await guardPayout(this.guardrails, this.store, key, amount, receiver,
+      `Payment: KES ${amount.toLocaleString("en-KE")} to ${receiver} (${a.accountReference})`, kind);
     const [name, cred] = this.initiator();
     const body: Record<string, any> = {
       Initiator: name,
@@ -681,7 +735,7 @@ export class Daraja {
       CommandID: command,
       SenderIdentifierType: "4",
       RecieverIdentifierType: command === "BusinessBuyGoods" ? "2" : "4", // Daraja's spelling
-      Amount: validateAmount(a.amount),
+      Amount: amount,
       PartyA: a.partyA ?? this.opts.shortcode,
       PartyB: receiver,
       AccountReference: a.accountReference,
@@ -690,7 +744,8 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/b2b/result"),
     };
     if (a.requesterPhone) body.Requester = normalizePhone(a.requesterPhone);
-    const sent = await this.sendOnce(command === "PayTaxToKRA" ? "tax" : "b2b", key, () => this.post(path, body));
+    const sent = await this.sendOnce(kind, key, () => this.post(path, body), {},
+      { amount, recipient: receiver, overBudgetOk: over });
     return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
 

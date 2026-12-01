@@ -85,6 +85,37 @@ describe("guardrails", () => {
   }
 });
 
+describe("budgets", () => {
+  beforeEach(() => mock.timers.enable({ apis: ["Date"] }));
+  afterEach(() => mock.timers.reset());
+  for (const c of load("budgets.json").cases) {
+    test(c.name, async () => {
+      const store = new MemoryStore();
+      const at = (iso: string) => mock.timers.setTime(Date.parse(iso));
+      for (const [i, r] of c.existing.entries()) {
+        at(r.at);
+        const key = r.key ?? `old-${i}`;
+        await store.reserve(key, r.kind, { amount: r.amount });
+        if (r.status !== "SENDING") await store.saveRequest({ key, kind: r.kind, status: r.status, response: {}, ids: [] });
+      }
+      if (c.previous_status) {
+        await store.reserve("key-1", c.kind, { amount: 0 });
+        await store.saveRequest({ key: "key-1", kind: c.kind, status: c.previous_status, response: {}, ids: [] });
+      }
+      at(c.at);
+      const budgets = { daily: c.daily ?? undefined, monthly: c.monthly ?? undefined };
+      try {
+        const previous = await store.reserve("key-1", c.kind, { amount: c.amount, budgets, overBudgetOk: c.approved });
+        assert.equal(previous ? "duplicate" : "send", c.expect);
+      } catch (exc) {
+        if (exc instanceof assert.AssertionError) throw exc;
+        assert.equal(c.expect, "refuse", String(exc));
+        assert.ok(String(exc).includes(c.contains), String(exc));
+      }
+    });
+  }
+});
+
 describe("history", () => {
   const data = load("history.json");
   const seeded = async () => {

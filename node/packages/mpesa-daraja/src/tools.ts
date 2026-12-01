@@ -50,6 +50,11 @@ const DEFS: Def[] = [
     (_d, a) => parseCallback(a.payload)],
   ["check_credentials", "Verify the consumer key and secret by fetching a token. Never returns the token.",
     obj({}), false, (d) => d.checkCredentials()],
+  ["spend", "Money paid out from this client's store (B2C, B2B, tax), per EAT day, month and kind, plus what is left of " +
+    "the daily/monthly budgets. Counts SENDING, ACCEPTED, UNKNOWN and SUCCESS (FAILED is released). since/until: Unix " +
+    "seconds (until exclusive). fee sums only fees Daraja reported; unknown_fee_count says how many are missing.",
+    obj({ since: n("Unix seconds, inclusive"), until: n("Unix seconds, exclusive"), kind: s("b2c, b2b or tax") }), false,
+    (d, a) => d.spend({ since: a.since, until: a.until, kind: a.kind })],
   ["get_result", "Final status of a request by idempotency_key or any Daraja ID (CheckoutRequestID, ConversationID…).",
     obj({ id: s("idempotency_key or Daraja ID") }, ["id"]), false, (d, a) => d.getResult(a.id)],
   ["stk_query", "Final status of an STK Push. status=ACCEPTED means Safaricom is still processing it.",

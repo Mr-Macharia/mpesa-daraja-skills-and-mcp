@@ -71,6 +71,7 @@ Put a secret token in the callback path. Daraja doesn't sign its callbacks.
 const daraja = Daraja.fromEnv(process.env, {
   approvalThreshold: 1000,                      // or DARAJA_APPROVAL_THRESHOLD
   allowedRecipients: ["0712345678", "600001"],  // or DARAJA_ALLOWED_RECIPIENTS
+  dailyBudget: 50000,                           // or DARAJA_DAILY_BUDGET (monthlyBudget: DARAJA_MONTHLY_BUDGET)
   approve: async (summary) => askAHuman(summary), // true sends; without approve, larger payouts are refused
 });
 
@@ -80,11 +81,13 @@ await daraja.b2bPayment({ receiverShortcode: "600001", amount: 2000, accountRefe
 
 B2C and B2B need `initiatorName` and `securityCredential`. Use `securityCredential(password, certificate)` to encrypt the initiator password with Safaricom's certificate. If a payout fails with a network error, or a gateway 5xx with no Daraja `errorCode`, its outcome is `UNKNOWN`. Calling again with the same key returns the stored request instead of paying twice. Check `transactionStatus` before you decide anything.
 
+`dailyBudget` / `monthlyBudget` cap B2C, B2B and tax payouts per EAT day and month, in whole shillings. Failed payouts don't count; `UNKNOWN` ones do. A payout that would go over asks `approve` (refused without it). The check runs inside `store.reserve`, so two concurrent payouts can't overspend. `await daraja.spend()` (and the read-only `spend` agent tool) returns totals per EAT day, month and kind, plus what is left of each budget.
+
 In production, every charge and payout is refused unless you set `allowLiveMoneyMovement: true` (`DARAJA_ALLOW_LIVE_MONEY_MOVEMENT=true`).
 
 ## Storage
 
-The default `MemoryStore` forgets everything when the process exits. That's fine for tests and scripts. In production, implement the five-method `Store` interface on your database, so a restart never forgets what was already sent. Make `reserve` atomic, for example an `INSERT ... ON CONFLICT DO NOTHING` plus re-arming a `FAILED` row in one transaction, so two processes can never both send the same key:
+The default `MemoryStore` forgets everything when the process exits. That's fine for tests and scripts. In production, implement the five-method `Store` interface on your database, so a restart never forgets what was already sent. Make `reserve` atomic, for example an `INSERT ... ON CONFLICT DO NOTHING` plus re-arming a `FAILED` row in one transaction, so two processes can never both send the same key. If you set budgets, also implement `spent` and `ledger`, and call `checkBudgets` inside the same transaction as `reserve` (the client refuses budgets on a store without `spent`):
 
 ```ts
 const daraja = Daraja.fromEnv(process.env, { store: new PostgresStore(pool) });

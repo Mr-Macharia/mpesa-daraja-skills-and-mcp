@@ -32,6 +32,14 @@ export class MpesaDarajaApi implements ICredentialType {
       displayName: "Allowed Recipients", name: "allowedRecipients", type: "string", default: "",
       description: "Comma-separated phones or shortcodes payouts may go to. Empty allows any.",
     },
+    {
+      displayName: "Daily Budget (KES)", name: "dailyBudget", type: "string", default: "",
+      description: "Whole shillings of B2C, B2B and tax payouts per EAT day. Going over needs Approved. Empty means no limit. Counted within one execution only.",
+    },
+    {
+      displayName: "Monthly Budget (KES)", name: "monthlyBudget", type: "string", default: "",
+      description: "Whole shillings of B2C, B2B and tax payouts per EAT month. Going over needs Approved. Empty means no limit. Counted within one execution only.",
+    },
   ];
 
   test: ICredentialTestRequest = {

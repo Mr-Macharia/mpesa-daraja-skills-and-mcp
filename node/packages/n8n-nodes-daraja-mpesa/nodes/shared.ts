@@ -4,7 +4,7 @@
  */
 
 import type { IDataObject } from "n8n-workflow";
-import type { Daraja, Parsed, RequestRecord, Status, Store } from "mpesa-daraja";
+import type { Daraja, Parsed, RequestRecord, ReserveOptions, Status, Store } from "mpesa-daraja";
 
 // mpesa-daraja is ESM and n8n loads nodes with require(), so it is imported dynamically.
 export const lib = () => import("mpesa-daraja");
@@ -40,13 +40,25 @@ export class StaticDataStore implements Store {
    * executions each hold their own copy of static data, and n8n saves static data only when an
    * execution ends, so a crash mid-execution loses the reservation. Tests and the README pin both limits.
    */
-  async reserve(key: string, kind: string) {
+  async reserve(key: string, kind: string, opts: ReserveOptions = {}) {
+    const { checkBudgets } = await lib(); // loaded before the check: no await between check and write
     const prev = this.d.requests[key];
     if (prev && prev.status !== "FAILED") return structuredClone(prev);
+    const now = Date.now() / 1000;
+    checkBudgets(Object.values(this.d.requests), kind, opts, now);
     for (const id of prev?.ids ?? []) if (this.d.index[id] === key) delete this.d.index[id];
     this.d.requests[key] = { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: [],
-      attempts: (prev?.attempts ?? 0) + 1 };
+      amount: opts.amount ?? null, recipient: opts.recipient ?? null, attempts: (prev?.attempts ?? 0) + 1, createdAt: now };
     return undefined;
+  }
+
+  /** Budgets hold within one execution only, like reservations (see reserve). */
+  async spent(now = Date.now() / 1000) {
+    return (await lib()).spentIn(Object.values(this.d.requests), now);
+  }
+
+  async ledger(filter: { since?: number; until?: number; kind?: string } = {}) {
+    return (await lib()).ledgerRows(Object.values(this.d.requests), filter);
   }
 
   async saveRequest(record: RequestRecord) {
@@ -54,7 +66,9 @@ export class StaticDataStore implements Store {
     const ids = [...new Set([...(prev?.ids ?? []), ...record.ids.filter(Boolean)])];
     // Only a request still waiting takes the new status: a callback that arrived first keeps its result.
     const status = prev && !WAITING.includes(prev.status) ? prev.status : record.status;
-    this.d.requests[record.key] = structuredClone({ ...record, status, ids, attempts: prev?.attempts ?? record.attempts ?? 1 });
+    this.d.requests[record.key] = structuredClone({ ...record, status, ids, attempts: prev?.attempts ?? record.attempts ?? 1,
+      amount: record.amount ?? prev?.amount ?? null, recipient: record.recipient ?? prev?.recipient ?? null,
+      fee: record.fee ?? prev?.fee ?? null, createdAt: prev?.createdAt ?? Date.now() / 1000 });
     // A callback that arrived before this reply was saved could not find the request then.
     // Only this reply's IDs: an earlier attempt's result must not settle a re-sent key.
     const early = await this.latestResult(record.ids.filter(Boolean));
@@ -85,6 +99,11 @@ export class StaticDataStore implements Store {
 export async function client(creds: IDataObject, store: Store, approved = false): Promise<Daraja> {
   const { Daraja } = await lib();
   const text = (k: string) => (typeof creds[k] === "string" && (creds[k] as string).trim()) || undefined;
+  const kes = (k: string, label: string) => {
+    const v = text(k);
+    if (v !== undefined && !/^[0-9]+$/.test(v)) throw new Error(`${label} must be whole shillings, got '${v}'`);
+    return v === undefined ? undefined : Number(v);
+  };
   return new Daraja({
     env: creds.environment === "production" ? "production" : "sandbox",
     consumerKey: text("consumerKey") ?? "",
@@ -99,6 +118,9 @@ export async function client(creds: IDataObject, store: Store, approved = false)
     // send loses the reservation and an automatic rerun could pay twice. A human approval step stops that.
     approvalThreshold: 0,
     allowedRecipients: text("allowedRecipients")?.split(","),
+    // Over budget is approved the same way, by the Approved field.
+    dailyBudget: kes("dailyBudget", "Daily Budget"),
+    monthlyBudget: kes("monthlyBudget", "Monthly Budget"),
     // n8n has no prompt mid-run: approval comes from the node's Approved field, e.g. after a Wait/approval step.
     approve: () => approved,
     store,

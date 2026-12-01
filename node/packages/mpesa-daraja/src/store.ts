@@ -5,6 +5,7 @@
  * Store on your database so a restart never forgets what was already paid.
  */
 
+import { type Budgets, checkBudgets, counts, type Period, spentIn } from "./guardrails.ts";
 import type { Parsed } from "./helpers.ts";
 
 /**
@@ -26,7 +27,11 @@ export interface RequestRecord {
   ids: string[];
   /** Sends under this key: 1, plus one per FAILED re-send. Set by the store. */
   attempts?: number;
-  /** Unix seconds, set by the store. */
+  /** Ledger: whole shillings, the payee, and the fee when Daraja reports one (nothing sets it yet). */
+  amount?: number | null;
+  recipient?: string | null;
+  fee?: number | null;
+  /** Unix seconds, set by the store. A FAILED key re-sent moves it to the new attempt's time. */
   createdAt?: number;
   updatedAt?: number;
 }
@@ -38,6 +43,25 @@ export interface RequestFilter {
   since?: number;
   until?: number;
   limit?: number;
+}
+
+export interface LedgerRow { kind: string; amount: number; fee: number | null; createdAt: number }
+
+/** Budgeted payouts that count as spent, oldest first. since inclusive, until exclusive (Unix seconds). */
+export function ledgerRows(records: Iterable<RequestRecord>, f: { since?: number; until?: number; kind?: string } = {}): LedgerRow[] {
+  return [...records]
+    .filter((r) => counts(r) && (f.kind === undefined || r.kind === f.kind) && (f.since === undefined || r.createdAt! >= f.since)
+      && (f.until === undefined || r.createdAt! < f.until))
+    .sort((a, b) => a.createdAt! - b.createdAt!)
+    .map((r) => ({ kind: r.kind, amount: r.amount!, fee: r.fee ?? null, createdAt: r.createdAt! }));
+}
+
+export interface ReserveOptions {
+  amount?: number | null;
+  recipient?: string | null;
+  /** Limits in KES. A send that would go over throws BudgetExceededError, unless overBudgetOk (a human approved). */
+  budgets?: Budgets;
+  overBudgetOk?: boolean;
 }
 
 const LISTED = ["ACCEPTED", "SUCCESS", "FAILED", "UNKNOWN"];
@@ -60,8 +84,10 @@ export interface Store {
    * Claim a key for one send, atomically: a new key is stored as SENDING, a FAILED key is re-armed to
    * SENDING with its earlier attempt's IDs unlinked (so their results and late callbacks never settle the
    * new attempt), and both return undefined (the caller may send). Any other key returns its record unchanged.
+   * With opts.budgets, a new or FAILED key that would go over throws BudgetExceededError in the same atomic
+   * step (use checkBudgets); duplicates are never checked. Stores that support budgets also implement spent.
    */
-  reserve(key: string, kind: string): Promise<RequestRecord | undefined>;
+  reserve(key: string, kind: string, opts?: ReserveOptions): Promise<RequestRecord | undefined>;
   saveRequest(record: RequestRecord): Promise<void>;
   /** Record a result and move any matching open request to its final status. */
   addResult(correlationIds: string[], status: Status, parsed: Parsed): Promise<void>;
@@ -69,6 +95,10 @@ export interface Store {
   latestResult(ids: string[]): Promise<{ status: Status; parsed: Parsed } | undefined>;
   /** Requests newest first, SENDING reported as UNKNOWN. Optional: Daraja.listRequests needs it. */
   listRequests?(filter: RequestFilter): Promise<RequestRecord[]>;
+  /** Budgeted spend in the current EAT day and month. Required when budgets are set. */
+  spent?(now?: number): Promise<Record<Period, number>>;
+  /** Budgeted payouts that count as spent. Daraja.spend needs it. */
+  ledger?(filter?: { since?: number; until?: number; kind?: string }): Promise<LedgerRow[]>;
 }
 
 export class MemoryStore implements Store {
@@ -81,15 +111,26 @@ export class MemoryStore implements Store {
     return rec && structuredClone(rec);
   }
 
-  async reserve(key: string, kind: string) {
+  async reserve(key: string, kind: string, opts: ReserveOptions = {}) {
     // No await between the check and the write, so this is atomic on one event loop.
     const prev = this.requests.get(key);
     if (prev && prev.status !== "FAILED") return structuredClone(prev);
     const now = Date.now() / 1000;
+    checkBudgets(this.requests.values(), kind, opts, now);
     for (const id of prev?.ids ?? []) if (this.index.get(id) === key) this.index.delete(id);
+    // A re-sent FAILED key spends today's budget: createdAt moves to now.
     this.requests.set(key, { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: [],
-      attempts: (prev?.attempts ?? 0) + 1, createdAt: prev?.createdAt ?? now, updatedAt: now });
+      amount: opts.amount ?? null, recipient: opts.recipient ?? null,
+      attempts: (prev?.attempts ?? 0) + 1, createdAt: now, updatedAt: now });
     return undefined;
+  }
+
+  async spent(now = Date.now() / 1000) {
+    return spentIn(this.requests.values(), now);
+  }
+
+  async ledger(filter: { since?: number; until?: number; kind?: string } = {}) {
+    return ledgerRows(this.requests.values(), filter);
   }
 
   async saveRequest(record: RequestRecord) {
@@ -98,7 +139,9 @@ export class MemoryStore implements Store {
     // Only a request still waiting takes the new status: a callback that arrived first keeps its result.
     const status = prev && !WAITING.includes(prev.status) ? prev.status : record.status;
     const now = Date.now() / 1000;
-    this.requests.set(record.key, structuredClone({ ...record, status, ids, attempts: prev?.attempts ?? record.attempts ?? 1, createdAt: prev?.createdAt ?? now, updatedAt: now }));
+    this.requests.set(record.key, structuredClone({ ...record, status, ids, attempts: prev?.attempts ?? record.attempts ?? 1,
+      amount: record.amount ?? prev?.amount ?? null, recipient: record.recipient ?? prev?.recipient ?? null,
+      fee: record.fee ?? prev?.fee ?? null, createdAt: prev?.createdAt ?? now, updatedAt: now }));
     // A callback that arrived before this reply was saved could not find the request then.
     // Only this reply's IDs: an earlier attempt's result must not settle a re-sent key.
     const early = await this.latestResult(record.ids.filter(Boolean));

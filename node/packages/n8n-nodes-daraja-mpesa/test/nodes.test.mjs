@@ -183,3 +183,50 @@ test("limit: only the latest 500 callback results are kept", async () => {
   assert.equal(await store.latestResult(["id-0"]), undefined);
   assert.equal((await store.latestResult(["id-500"])).status, "SUCCESS");
 });
+
+test("the static data store passes shared/fixtures/budgets.json", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { StaticDataStore } = require("../dist/nodes/shared.js");
+  const { cases } = JSON.parse(readFileSync(new globalThis.URL("../../../../shared/fixtures/budgets.json", import.meta.url), "utf8"));
+  const realNow = Date.now;
+  try {
+    for (const c of cases) {
+      const store = new StaticDataStore({});
+      const at = (iso) => { Date.now = () => Date.parse(iso); };
+      for (const [i, r] of c.existing.entries()) {
+        at(r.at);
+        const key = r.key ?? `old-${i}`;
+        await store.reserve(key, r.kind, { amount: r.amount });
+        if (r.status !== "SENDING") await store.saveRequest({ key, kind: r.kind, status: r.status, response: {}, ids: [] });
+      }
+      if (c.previous_status) {
+        await store.reserve("key-1", c.kind, { amount: 0 });
+        await store.saveRequest({ key: "key-1", kind: c.kind, status: c.previous_status, response: {}, ids: [] });
+      }
+      at(c.at);
+      const budgets = { daily: c.daily ?? undefined, monthly: c.monthly ?? undefined };
+      let got;
+      try {
+        got = (await store.reserve("key-1", c.kind, { amount: c.amount, budgets, overBudgetOk: c.approved })) ? "duplicate" : "send";
+      } catch (exc) {
+        assert.ok(String(exc).includes(c.contains), `${c.name}: ${exc}`);
+        got = "refuse";
+      }
+      assert.equal(got, c.expect, c.name);
+    }
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("budgets: over budget needs Approved, and Get Spend reports what is left", async () => {
+  const staticData = {};
+  const creds = { ...CREDS, dailyBudget: "800" };
+  await run(ctx({ params: b2c, creds, staticData }));
+  await assert.rejects(run(ctx({ params: { ...b2c, idempotencyKey: "r-2", approved: false }, creds, staticData })), /not approved/);
+  await run(ctx({ params: { ...b2c, idempotencyKey: "r-3" }, creds, staticData })); // approved: goes over
+  assert.equal(calls.filter((c) => c.path.includes("b2c")).length, 2);
+  const [[item]] = await run(ctx({ params: { operation: "spend" }, creds, staticData }));
+  assert.deepEqual(item.json.budgets.daily, { limit: 800, spent: 1000, remaining: 0 });
+  await assert.rejects(run(ctx({ params: { operation: "spend" }, creds: { ...CREDS, dailyBudget: "lots" } })), /whole shillings/);
+});

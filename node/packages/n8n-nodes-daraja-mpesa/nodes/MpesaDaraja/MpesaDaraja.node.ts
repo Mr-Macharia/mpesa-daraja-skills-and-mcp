@@ -21,6 +21,8 @@ const properties: INodeProperties[] = [
       { name: "STK Query", value: "stkQuery", action: "Check an STK push" },
       { name: "Get Result", value: "getResult", action: "Get the stored result of a request",
         description: "By idempotency key or any Daraja ID, from callbacks this workflow's M-Pesa Trigger received" },
+      { name: "Get Spend", value: "spend", action: "Get payout totals and budget left",
+        description: "B2C, B2B and tax payouts recorded in this workflow, per EAT day, month and kind" },
       { name: "B2C Payment", value: "b2c", action: "Pay a customer", description: "Pay or refund an M-Pesa wallet" },
       { name: "B2B Payment", value: "b2b", action: "Pay a business", description: "Paybill, Till, or KRA tax" },
       { name: "Transaction Status", value: "transactionStatus", action: "Ask M-Pesa for a transaction's final state" },
@@ -109,6 +111,7 @@ export class MpesaDaraja implements INodeType {
           case "stkPushAndWait": result = await daraja.stkPushAndWait({ ...stk(), timeoutS: p<number>("timeoutS", 90) }); break;
           case "stkQuery": result = await daraja.stkQuery(p("checkoutRequestId").trim()); break;
           case "getResult": result = await daraja.getResult(p("id").trim()); break;
+          case "spend": result = await daraja.spend(); break;
           case "b2c":
             result = await daraja.b2cPayment({ phone: p("phone"), amount: p<number>("amount"), remarks: p("remarks"),
               idempotencyKey: optional("idempotencyKey") ?? "", refundOf: optional("refundOf"), ...urls });

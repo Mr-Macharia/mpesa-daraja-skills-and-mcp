@@ -17,7 +17,7 @@ Install in n8n: **Settings → Community Nodes → Install** → `n8n-nodes-dara
 
 - **ACCEPTED is not paid.** STK Push returns `ACCEPTED`. Only the trigger's `SUCCESS`, STK Query or Transaction Status confirm a payment. STK Push and Wait waits for the final result.
 - **Idempotency.** Give each charge or payout an **Idempotency Key**, such as the order ID. Running the node again with the same key returns the stored request instead of charging or paying twice. If a payout's outcome is `UNKNOWN`, check it with Get Result or Transaction Status before you decide anything.
-- **Guardrails** on the credential: production is refused until **Allow Live Money Movement** is on; **Read Only**; **Allowed Recipients**; and every payout (B2C, B2B, reversal) needs **Approved** set to true, for example from a Wait or approval step. Never let an AI agent set it. Approval is required because of the crash limit below: it puts a human between a lost reservation and a second payment.
+- **Guardrails** on the credential: production is refused until **Allow Live Money Movement** is on; **Read Only**; **Allowed Recipients**; **Daily Budget** and **Monthly Budget** (whole shillings of B2C, B2B and tax payouts per EAT day and month; the **Get Spend** operation shows what is left); and every payout (B2C, B2B, reversal) needs **Approved** set to true, for example from a Wait or approval step. Never let an AI agent set it. Approval is required because of the crash limit below: it puts a human between a lost reservation and a second payment.
 - A trigger result with status `UNKNOWN` came from a queue timeout.
 
 ## Limits
@@ -28,6 +28,7 @@ Sent requests and callback results live in the workflow's static data. That stor
 - **Crashes.** n8n saves static data only when an execution ends. If n8n stops mid-execution, the reservation is lost and a rerun can send again. Check the payout's status (Transaction Status) before rerunning.
 - **Manual test runs.** n8n saves static data only for an active workflow's executions, so manual runs start empty every time.
 - **Old callback results.** Only the latest 500 are kept.
+- **Budgets.** Spend is counted from the same static data, so parallel executions can each spend the full budget.
 
 Send payouts one at a time per workflow (for example, in production, set the workflow to run executions one by one). For concurrent or high-volume payouts, use the Node library with a database-backed store.
 
