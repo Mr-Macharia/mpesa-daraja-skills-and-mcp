@@ -133,3 +133,31 @@ def test_history_invalid_filters(bad, monkeypatch):
 @pytest.mark.parametrize("case", HISTORY["masking"], ids=lambda c: repr(c["input"]))
 def test_mask_phone(case):
     assert helpers.mask_phone(case["input"]) == case["masked"]
+
+
+@named(load("budgets.json")["cases"])
+def test_budgets(case, monkeypatch):
+    from mpesa_mcp import store as store_mod
+
+    st = Store(":memory:")
+    def at(iso):
+        return datetime.fromisoformat(iso).timestamp()
+
+    for i, row in enumerate(case["existing"]):
+        created = at(row["at"])
+        monkeypatch.setattr(store_mod.time, "time", lambda t=created: t)
+        key = row.get("key", f"old-{i}")
+        st.reserve(key, row["kind"], row["amount"])
+        if row["status"] != "SENDING":
+            st.save_request(key, row["kind"], row["status"], {}, [])
+    if case["previous_status"]:
+        st.reserve("key-1", case["kind"], 0)
+        st.save_request("key-1", case["kind"], case["previous_status"], {}, [])
+    monkeypatch.setattr(store_mod.time, "time", lambda: at(case["at"]))
+    limits = {p: case[p] for p in ("daily", "monthly") if case[p] is not None}
+    try:
+        previous = st.reserve("key-1", case["kind"], case["amount"], None, limits, case["approved"])
+        assert ("duplicate" if previous else "send") == case["expect"]
+    except store_mod.BudgetExceeded as exc:
+        assert case["expect"] == "refuse", exc
+        assert case["contains"] in str(exc)

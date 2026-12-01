@@ -14,6 +14,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +24,36 @@ from typing import Any
 # complete, SUCCESS already did. Callers never see SENDING: it reads as UNKNOWN.
 ACCEPTED, SUCCESS, FAILED, UNKNOWN, SENDING = "ACCEPTED", "SUCCESS", "FAILED", "UNKNOWN", "SENDING"
 OPEN_STATUSES = (ACCEPTED, UNKNOWN, SENDING)
+# Money leaving the business that counts toward DARAJA_DAILY_BUDGET / DARAJA_MONTHLY_BUDGET.
+# Reversals, collections (STK, C2B, Ratiba, B2B Express) and Bill Manager never count.
+BUDGET_KINDS = ("b2c", "b2b", "tax")
+SPENDING = (SENDING, ACCEPTED, UNKNOWN, SUCCESS)  # FAILED releases its amount
+EAT = timezone(timedelta(hours=3), "EAT")
+_LEDGER_COLUMNS = (("amount", "INTEGER"), ("recipient", "TEXT"), ("fee", "INTEGER"))
+
+
+class BudgetExceeded(PermissionError):
+    def __init__(self, period: str, limit: int, spent: int, amount: int):
+        self.period, self.limit, self.spent, self.amount = period, limit, spent, amount
+        setting = "DARAJA_DAILY_BUDGET" if period == "daily" else "DARAJA_MONTHLY_BUDGET"
+        when = "today's" if period == "daily" else "this month's"
+        super().__init__(f"KES {amount:,} would take {when} spend to KES {spent + amount:,}, "
+                         f"over {setting} (KES {limit:,}).")
+
+
+def period_starts(now: float) -> dict[str, float]:
+    """Start of the current EAT day and month, as Unix seconds."""
+    day = datetime.fromtimestamp(now, EAT).replace(hour=0, minute=0, second=0, microsecond=0)
+    return {"daily": day.timestamp(), "monthly": day.replace(day=1).timestamp()}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
     key        TEXT PRIMARY KEY,
     kind       TEXT NOT NULL,
     status     TEXT NOT NULL,
+    amount     INTEGER,
+    recipient  TEXT,
+    fee        INTEGER,
     attempts   INTEGER NOT NULL DEFAULT 1,
     response   TEXT,
     created_at REAL NOT NULL,
@@ -71,6 +96,10 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=10, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(requests)")}
+        for name, sql_type in _LEDGER_COLUMNS:  # databases created before the ledger
+            if name not in have:
+                self._db.execute(f"ALTER TABLE requests ADD COLUMN {name} {sql_type}")
         self._lock = threading.Lock()
 
     @contextmanager
@@ -101,24 +130,51 @@ class Store:
             ids = [r[0] for r in self._db.execute("SELECT id FROM request_ids WHERE key = ?", (row[0],))]
         return RequestRecord(row[0], row[1], row[2], row[3], json.loads(row[4] or "{}"), ids)
 
-    def reserve(self, key: str, kind: str) -> RequestRecord | None:
+    def _spent(self, now: float) -> dict[str, int]:
+        out = {}
+        for period, start in period_starts(now).items():
+            out[period] = self._db.execute(
+                f"SELECT COALESCE(SUM(amount), 0) FROM requests WHERE created_at >= ? "
+                f"AND kind IN ({','.join('?' * len(BUDGET_KINDS))}) AND status IN ({','.join('?' * len(SPENDING))})",
+                (start, *BUDGET_KINDS, *SPENDING)).fetchone()[0]
+        return out
+
+    def spent(self, now: float | None = None) -> dict[str, int]:
+        """Budgeted spend in the current EAT day and month: {"daily": n, "monthly": n}."""
+        with self._lock:
+            return self._spent(time.time() if now is None else now)
+
+    def reserve(self, key: str, kind: str, amount: int | None = None, recipient: str | None = None,
+                budgets: dict[str, int] | None = None, over_budget_ok: bool = False) -> RequestRecord | None:
         """Claim key for one send. None means the caller may send; otherwise the existing record.
 
         Atomic across threads (the lock) and processes sharing the file (BEGIN IMMEDIATE).
         A new key is inserted as SENDING; a FAILED key is re-armed to SENDING and its earlier
         attempt's IDs are unlinked, so that attempt's results and late callbacks never settle the new one.
+
+        With budgets ({"daily"/"monthly": KES}) and a budgeted kind, a send that would take the
+        current EAT day's or month's spend over a limit raises BudgetExceeded in the same
+        transaction, unless over_budget_ok (a human approved it). Duplicates are never checked.
         """
         now = time.time()
         with self._lock, self._tx():
             row = self._db.execute("SELECT status FROM requests WHERE key = ?", (key,)).fetchone()
+            if (row is None or row[0] == FAILED) and budgets and amount is not None \
+                    and kind in BUDGET_KINDS and not over_budget_ok:
+                spent = self._spent(now)
+                for period, limit in budgets.items():
+                    if spent[period] + amount > limit:
+                        raise BudgetExceeded(period, limit, spent[period], amount)
             if row is None:
                 self._db.execute(
-                    "INSERT INTO requests(key, kind, status, attempts, created_at, updated_at) "
-                    "VALUES (?,?,?,1,?,?)", (key, kind, SENDING, now, now))
+                    "INSERT INTO requests(key, kind, status, amount, recipient, attempts, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,1,?,?)", (key, kind, SENDING, amount, recipient, now, now))
             elif row[0] == FAILED:
                 self._db.execute(
-                    "UPDATE requests SET status = ?, kind = ?, attempts = attempts + 1, updated_at = ? "
-                    "WHERE key = ?", (SENDING, kind, now, key))
+                    # created_at moves to now: the new attempt spends today's and this month's budget.
+                    "UPDATE requests SET status = ?, kind = ?, amount = ?, recipient = ?, "
+                    "attempts = attempts + 1, created_at = ?, updated_at = ? WHERE key = ?",
+                    (SENDING, kind, amount, recipient, now, now, key))
                 self._db.execute("DELETE FROM request_ids WHERE key = ?", (key,))
         if row is None or row[0] == FAILED:
             return None
@@ -182,6 +238,20 @@ class Store:
                 out.append({"key": key, "kind": k, "status": UNKNOWN if st == SENDING else st,
                             "attempts": attempts, "created_at": created, "updated_at": updated, "ids": ids})
         return out
+
+    def ledger(self, since: float | None = None, until: float | None = None,
+               kind: str | None = None) -> list[tuple[str, int, int | None, float]]:
+        """Budgeted payouts that count as spent: (kind, amount, fee, created_at), oldest first."""
+        where = [f"kind IN ({','.join('?' * len(BUDGET_KINDS))})", f"status IN ({','.join('?' * len(SPENDING))})",
+                 "amount IS NOT NULL"]
+        args: list[Any] = [*BUDGET_KINDS, *SPENDING]
+        for clause, value in (("kind = ?", kind), ("created_at >= ?", since), ("created_at < ?", until)):
+            if value is not None:
+                where.append(clause)
+                args.append(value)
+        with self._lock:
+            return self._db.execute("SELECT kind, amount, fee, created_at FROM requests WHERE "
+                                    + " AND ".join(where) + " ORDER BY created_at", args).fetchall()
 
     # ------------------------------------------------------------------ #
     # Results

@@ -798,6 +798,49 @@ def history(
 
 
 @app.command(rich_help_panel="Look up")
+def spend(
+    since: Annotated[str | None, typer.Option(help="today, 7d or a date (YYYY-MM-DD).")] = None,
+    until: Annotated[str | None, typer.Option(help="End (exclusive), same formats as --since.")] = None,
+    kind: Annotated[str | None, typer.Option(help="b2c, b2b or tax.")] = None,
+    as_csv: Annotated[bool, typer.Option("--csv", help="Daily totals as CSV on stdout.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Money paid out from this machine (B2C, B2B, tax) per EAT day, and what is left of the budgets."""
+    import csv
+
+    from . import server
+
+    if as_csv and as_json:
+        _fail("Choose one of --json and --csv.")
+    try:
+        out = server.spend_totals(since, until, kind)
+    except ValueError as exc:
+        _fail(str(exc), as_json)
+    if as_json:
+        _print_json(out)
+        return
+    cols = ("date", "amount", "fee", "count", "unknown_fee_count")
+    if as_csv:
+        w = csv.writer(sys.stdout)
+        w.writerow(cols)
+        for row in out["days"]:
+            w.writerow([row[c] for c in cols])
+        return
+    if not out["days"]:
+        console.print("No payouts yet. B2C, B2B and tax payouts appear here once sent.")
+    else:
+        table = Table(header_style="bold")
+        for col in ("day (EAT)", "paid (KES)", "known fees", "payouts", "fee unknown"):
+            table.add_column(col)
+        for row in out["days"]:
+            table.add_row(*(f"{row[c]:,}" if isinstance(row[c], int) else row[c] for c in cols))
+        console.print(table)
+    for period, b in out["budgets"].items():
+        console.print(f"{period.capitalize()} budget: KES {b['spent']:,} of {b['limit']:,} spent, "
+                      f"KES {b['remaining']:,} left.")
+
+
+@app.command(rich_help_panel="Look up")
 def balance(wait: WaitOpt = False, timeout: TimeoutOpt = 90, as_json: JsonOpt = False) -> None:
     """Ask for your shortcode balances (they arrive by callback: use --wait, or read them with `mpesa result`)."""
     from . import server

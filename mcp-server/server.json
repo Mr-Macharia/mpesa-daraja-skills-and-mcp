@@ -105,6 +105,18 @@
           "isSecret": false
         },
         {
+          "name": "DARAJA_DAILY_BUDGET",
+          "description": "Most shillings B2C, B2B and tax payouts may spend per EAT day; going over needs approval",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "DARAJA_MONTHLY_BUDGET",
+          "description": "Most shillings B2C, B2B and tax payouts may spend per EAT month; going over needs approval",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "DARAJA_ALLOWED_RECIPIENTS",
           "description": "Comma list of phones/shortcodes that payouts may go to",
           "isRequired": false,

@@ -37,6 +37,7 @@ Ask at most three questions (who approves, the per-payout limit, the CommandID),
    - the total is within the current balance (`daraja-account-ops`, Account Balance)
 3. **Approve.** A person approves the batch, and the total is shown. With the MCP server, set:
    - `DARAJA_APPROVAL_THRESHOLD` for per-payout prompts
+   - `DARAJA_DAILY_BUDGET` / `DARAJA_MONTHLY_BUDGET` to cap the total; `mpesa spend` shows what was paid
    - `DARAJA_ALLOWED_RECIPIENTS` when the recipients are fixed, e.g. payroll
 4. **Send** each line with B2C (`daraja-b2c`).
    - Generate and store the `OriginatorConversationID` before the call, and pace requests (a few per second).

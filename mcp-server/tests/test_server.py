@@ -515,6 +515,103 @@ async def test_collections_never_prompt(daraja, monkeypatch):
     assert (await server.stk_push("0712345678", 5000, "order-1")).status == "ACCEPTED"
 
 
+async def test_budget_counts_payouts_and_asks_to_go_over(daraja, monkeypatch):
+    monkeypatch.setenv("DARAJA_DAILY_BUDGET", "1000")
+    route = daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    assert (await server.b2c_payment("0712345678", 600, "r", "d1")).status == "ACCEPTED"
+    for ctx in (None, FakeCtx(supports=False)):
+        with pytest.raises(PermissionError, match="DARAJA_DAILY_BUDGET .*Nothing was sent|cannot show approval"):
+            await server.b2c_payment("0712345678", 500, "r", "d2", ctx=ctx)
+    assert route.call_count == 1
+    ctx = FakeCtx(answer=accepted(True))
+    assert (await server.b2c_payment("0712345678", 500, "r", "d2", ctx=ctx)).status == "ACCEPTED"
+    assert "today's spend to KES 1,100" in ctx.prompts[0]
+    # The duplicate is returned without a budget check or prompt.
+    assert (await server.b2c_payment("0712345678", 500, "r", "d2", ctx=ctx)).duplicate and len(ctx.prompts) == 1
+    assert server.state().spent()["daily"] == 1100
+    # Collections and reversals are never budgeted.
+    daraja.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    assert (await server.stk_push("0712345678", 5000, "order-1")).status == "ACCEPTED"
+
+
+async def test_one_prompt_names_every_exceeded_budget(daraja, monkeypatch):
+    monkeypatch.setenv("DARAJA_DAILY_BUDGET", "150")
+    monkeypatch.setenv("DARAJA_MONTHLY_BUDGET", "100")
+    daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    ctx = FakeCtx(answer=accepted(True))
+    await server.b2c_payment("0712345678", 200, "r", "t1", ctx=ctx)
+    assert len(ctx.prompts) == 1
+    assert "DARAJA_DAILY_BUDGET" in ctx.prompts[0] and "DARAJA_MONTHLY_BUDGET" in ctx.prompts[0]
+
+
+async def test_budget_lost_race_refuses_without_prompt(daraja, monkeypatch):
+    monkeypatch.setenv("DARAJA_DAILY_BUDGET", "1000")
+    route = daraja.post("/mpesa/b2b/v1/paymentrequest").respond(200, json=B2C_ACK)
+    server.state().reserve("other", "b2b", 900)
+    # The pre-check reads a stale total, as if another process paid in between.
+    monkeypatch.setattr(server.state(), "spent", lambda now=None: {"daily": 0, "monthly": 0})
+    with pytest.raises(PermissionError, match="Nothing was sent"):
+        await server.b2b_payment("600000", 200, "inv", idempotency_key="r1")
+    assert not route.called and server.state().get_request("r1") is None
+
+
+def test_budget_setting_must_be_whole_shillings(monkeypatch):
+    monkeypatch.setenv("DARAJA_MONTHLY_BUDGET", "1e4")
+    with pytest.raises(ValueError, match="DARAJA_MONTHLY_BUDGET"):
+        server.budgets()
+
+
+def test_spend_totals(monkeypatch):
+    monkeypatch.setenv("DARAJA_DAILY_BUDGET", "1000")
+    st = server.state()
+    st.reserve("a", "b2c", 300)
+    st.reserve("b", "tax", 200)
+    st.save_request("b", "tax", "FAILED", {}, [])
+    st.reserve("c", "stk", 999)
+    out = server.spend()
+    assert out["kinds"] == [{"kind": "b2c", "amount": 300, "fee": 0, "count": 1, "unknown_fee_count": 1}]
+    assert out["budgets"] == {"daily": {"limit": 1000, "spent": 300, "remaining": 700}}
+
+
+def test_old_database_gains_ledger_columns(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE requests (key TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, "
+               "attempts INTEGER NOT NULL DEFAULT 1, response TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+    db.execute("INSERT INTO requests VALUES ('k', 'b2c', 'SUCCESS', 1, '{}', 1, 1)")
+    db.commit()
+    db.close()
+    st = Store(path)
+    assert st.get_request("k").status == "SUCCESS"
+    Store(path)  # opening again is a no-op
+    assert st.reserve("n", "b2c", 50, "254712345678") is None
+
+
+def test_budget_race_lets_one_reserve_through(tmp_path):
+    import threading
+
+    path = tmp_path / "race.db"
+    wins, start = [], threading.Barrier(8)
+
+    def go(i):
+        st = Store(path)  # one connection each, like separate processes
+        start.wait()
+        try:
+            st.reserve(f"k{i}", "b2c", 600, None, {"daily": 1000})
+            wins.append(i)
+        except PermissionError:
+            pass
+
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(wins) == 1
+
+
 async def test_allowlist_limits_payout_recipients(daraja, monkeypatch):
     monkeypatch.setenv("DARAJA_ALLOWED_RECIPIENTS", "0712345678, 600000")
     daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)

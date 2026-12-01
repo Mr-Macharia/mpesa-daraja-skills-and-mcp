@@ -12,6 +12,7 @@ Language-neutral test cases for the rules every M-Pesa Daraja client in this rep
 | `callbacks.json` | Callback parsing and correlation IDs |
 | `guardrails.json` | Read-only mode, the live-money lock, the recipient allowlist, the approval threshold, idempotency |
 | `idempotency.json` | One send per idempotency key (the `SENDING` reservation), which errors are UNKNOWN rather than FAILED, failures before sending, and callbacks that arrive before the reply is saved |
+| `budgets.json` | Daily and monthly payout budgets in EAT, what counts as spent, approval to go over, duplicates never checked |
 | `history.json` | Listing past requests (filters, newest first, `SENDING` shown as `UNKNOWN`) and phone masking (`2547****4149`) |
 | `scenarios.json` | Simulator outcomes, magic phones and how a scenario is picked (header, scenario file, phone) |
 

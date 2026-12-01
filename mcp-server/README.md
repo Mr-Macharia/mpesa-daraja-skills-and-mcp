@@ -107,6 +107,8 @@ Tool annotations mark money-moving tools as `destructiveHint`, so MCP clients as
 | `DARAJA_TOOLSETS` | | Comma list of `stk,c2b,payouts,ops,qr,ratiba,billmanager` (`core` is always on). Default: all |
 | `DARAJA_READ_ONLY` | | `true` hides every tool that moves money or writes |
 | `DARAJA_APPROVAL_THRESHOLD` | | Payouts above this many shillings need a yes in the chat |
+| `DARAJA_DAILY_BUDGET` | | Most shillings B2C, B2B and tax payouts may spend per EAT day; going over needs a yes in the chat |
+| `DARAJA_MONTHLY_BUDGET` | | The same per EAT calendar month; `mpesa spend` shows the totals |
 | `DARAJA_ALLOWED_RECIPIENTS` | | Comma list of phones/shortcodes that payouts may go to |
 | `DARAJA_OUTPUT_DIR` | | Where QR PNGs are saved (default `~/.mpesa-mcp/qr`) |
 | `DARAJA_FORWARD_URL` | | Your app's endpoint. Each callback is POSTed on to it, signed. See [forwarding](https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/docs/forwarding.md) |

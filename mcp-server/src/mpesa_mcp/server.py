@@ -38,7 +38,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import helpers, settings, validation
 from .client import Config, DarajaClient, DarajaError
-from .store import ACCEPTED, FAILED, OPEN_STATUSES, SENDING, SUCCESS, UNKNOWN, RequestRecord, Store
+from .store import (
+    ACCEPTED,
+    BUDGET_KINDS,
+    FAILED,
+    OPEN_STATUSES,
+    SENDING,
+    SUCCESS,
+    UNKNOWN,
+    BudgetExceeded,
+    RequestRecord,
+    Store,
+)
 
 log = logging.getLogger("mpesa_mcp.server")
 
@@ -245,6 +256,18 @@ def approval_threshold() -> int | None:
         raise ValueError(f"DARAJA_APPROVAL_THRESHOLD must be whole shillings, got {raw!r}") from None
 
 
+def budgets() -> dict[str, int]:
+    """DARAJA_DAILY_BUDGET / DARAJA_MONTHLY_BUDGET as {"daily"/"monthly": KES}; unset means no limit."""
+    out = {}
+    for period, name in (("daily", "DARAJA_DAILY_BUDGET"), ("monthly", "DARAJA_MONTHLY_BUDGET")):
+        raw = os.environ.get(name, "").strip()
+        if raw:
+            if not re.fullmatch(r"[0-9]+", raw):
+                raise ValueError(f"{name} must be whole shillings, got {raw!r}")
+            out[period] = int(raw)
+    return out
+
+
 def allowed_recipients() -> set[str] | None:
     raw = os.environ.get("DARAJA_ALLOWED_RECIPIENTS", "").strip()
     if not raw:
@@ -263,21 +286,38 @@ class Approval(BaseModel):
 APPROVER: ContextVar[Callable[[str], bool | Awaitable[bool]] | None] = ContextVar("APPROVER", default=None)
 
 
-async def _guard_payout(ctx: Context | None, key: str, amount: int, recipient: str | None, summary: str) -> None:
-    """Allowlist and human-approval checks for money leaving the business.
+async def _guard_payout(ctx: Context | None, key: str, amount: int, recipient: str | None, summary: str,
+                        kind: str | None = None) -> bool:
+    """Allowlist, approval-threshold and budget checks for money leaving the business.
 
-    A key that was already sent skips both: _send_once returns the stored request without paying.
+    A key that was already sent skips them all: _send_once returns the stored request without paying.
+    Returns True when a human approved going over a budget (pass it to _send_once as over_budget_ok).
     """
-    previous = state().get_request(key)
+    st = state()
+    previous = st.get_request(key)
     if previous and previous.status != FAILED:
-        return
+        return False
     allowed = allowed_recipients()
     if allowed is not None and recipient is not None and recipient not in allowed:
         raise PermissionError(f"Refusing to pay {recipient}: not in DARAJA_ALLOWED_RECIPIENTS. Nothing was sent.")
     threshold = approval_threshold()
-    if threshold is None or amount <= threshold:
-        return
-    needs = f"{summary} is above DARAJA_APPROVAL_THRESHOLD (KES {threshold:,}) and needs approval."
+    if threshold is not None and amount > threshold:
+        await _ask_approval(ctx, f"{summary} is above DARAJA_APPROVAL_THRESHOLD (KES {threshold:,}) "
+                                 "and needs approval.", "Raise the threshold")
+    limits = budgets()
+    if kind not in BUDGET_KINDS or not limits:
+        return False
+    spent = st.spent()
+    over = [str(BudgetExceeded(p, lim, spent[p], amount)) for p, lim in limits.items() if spent[p] + amount > lim]
+    if not over:
+        return False
+    # One prompt names every budget it would exceed; the approval then covers them all.
+    await _ask_approval(ctx, f"{summary}: {' '.join(over)}", "Raise the budget")
+    return True
+
+
+async def _ask_approval(ctx: Context | None, needs: str, instead: str) -> None:
+    """Ask a human (APPROVER, else MCP elicitation); raise PermissionError unless they approve."""
     approver = APPROVER.get()
     if approver is not None:
         ok = approver(f"{needs} Send it?")
@@ -289,7 +329,7 @@ async def _guard_payout(ctx: Context | None, key: str, amount: int, recipient: s
     elicitation = types.ClientCapabilities(elicitation=types.ElicitationCapability())
     if ctx is None or not ctx.request_context.session.check_client_capability(elicitation):
         raise PermissionError(f"{needs} This client cannot show approval prompts, so nothing was sent. "
-                              "Raise the threshold, or send it from a terminal or an MCP client that "
+                              f"{instead}, or send it from a terminal or an MCP client that "
                               "supports elicitation.")
     answer = await ctx.elicit(f"{needs} Send it?", Approval)
     if answer.action != "accept" or not answer.data.approve:
@@ -370,14 +410,18 @@ def _record_outcome(rec: RequestRecord, duplicate: bool) -> Outcome:
 
 
 async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
-                     extra_ids: dict[str, str] | None = None) -> Outcome:
+                     extra_ids: dict[str, str] | None = None, amount: int | None = None,
+                     recipient: str | None = None, over_budget_ok: bool = False) -> Outcome:
     """Send a request at most once per idempotency key (FAILED requests may be re-sent).
 
     The key is reserved (SENDING) before the request leaves, so racing calls and a crash between
     send and save never send twice.
     """
     st = state()
-    previous = st.reserve(key, kind)
+    try:
+        previous = st.reserve(key, kind, amount, recipient, budgets(), over_budget_ok)
+    except BudgetExceeded as exc:  # another payout used the budget after the check above
+        raise PermissionError(f"{exc} Nothing was sent.") from None
     if previous is not None:
         return _record_outcome(previous, duplicate=True)
     extra = list((extra_ids or {}).values())
@@ -638,6 +682,40 @@ def list_requests(status: str | None = None, kind: str | None = None, since: str
             **({} if rows else {"message": "No requests match. Requests appear here after a tool sends one."})}
 
 
+def spend_totals(since: str | float | None = None, until: str | float | None = None,
+          kind: str | None = None) -> dict[str, Any]:
+    """Payouts counted as spent (B2C, B2B, tax; not FAILED), totalled per EAT day, month and kind."""
+    rows = state().ledger(parse_time(since), parse_time(until), kind or None)
+    groups: dict[str, dict[str, dict[str, Any]]] = {"days": {}, "months": {}, "kinds": {}}
+    for k, amount, fee, created in rows:
+        day = datetime.fromtimestamp(created, helpers.EAT).date().isoformat()
+        for group, label, name in (("days", "date", day), ("months", "month", day[:7]), ("kinds", "kind", k)):
+            t = groups[group].setdefault(name, {label: name, "amount": 0, "fee": 0, "count": 0,
+                                                "unknown_fee_count": 0})
+            t["amount"] += amount
+            t["count"] += 1
+            if fee is None:
+                t["unknown_fee_count"] += 1
+            else:
+                t["fee"] += fee
+    spent = state().spent()
+    return {"since": since, "until": until, **{g: list(v.values()) for g, v in groups.items()},
+            "budgets": {p: {"limit": lim, "spent": spent[p], "remaining": max(lim - spent[p], 0)}
+                        for p, lim in budgets().items()}}
+
+
+@tool(READ_ONLY)
+def spend(since: str | None = None, until: str | None = None, kind: str | None = None) -> dict[str, Any]:
+    """Money paid out from this server's store (B2C, B2B, tax), per EAT day, month and kind, plus
+    what is left of DARAJA_DAILY_BUDGET / DARAJA_MONTHLY_BUDGET.
+
+    Counts SENDING, ACCEPTED, UNKNOWN and SUCCESS (FAILED is released). since/until: today, 7d,
+    YYYY-MM-DD, an ISO date-time or Unix seconds (until is exclusive). fee sums only fees Daraja
+    reported; unknown_fee_count says how many are missing.
+    """
+    return spend_totals(since, until, kind)
+
+
 # --------------------------------------------------------------------------- #
 # M-Pesa Express (STK Push)
 # --------------------------------------------------------------------------- #
@@ -871,7 +949,7 @@ async def b2c_payment(
         _require_receiver(c, result_url, timeout_url)
     msisdn = helpers.normalize_phone(phone)
     what = f"Refund of {refund_of}" if refund_of else "Payout"
-    await _guard_payout(ctx, idempotency_key, amount, msisdn, f"{what}: KES {amount:,} to {msisdn}")
+    over = await _guard_payout(ctx, idempotency_key, amount, msisdn, f"{what}: KES {amount:,} to {msisdn}", "b2c")
     name, cred = _initiator(c)
     path = "/mpesa/b2pochi/v1/paymentrequest" if command == "BusinessPayToPochi" else "/mpesa/b2c/v3/paymentrequest"
     ocid = str(uuid.uuid4())  # fresh per attempt: Daraja rejects a reused ID even after a failure
@@ -889,7 +967,7 @@ async def b2c_payment(
         "Occassion": occasion[:100],  # Daraja's spelling
     }
     sent = await _send_once("b2c", idempotency_key, lambda: _post(c, path, body),
-                            {"originator_conversation_id": ocid})
+                            {"originator_conversation_id": ocid}, amount, msisdn, over)
     return await _wait_for(sent, timeout_s, query_status=True) if wait else sent
 
 
@@ -926,8 +1004,9 @@ async def b2b_payment(
     _guard_money(c)
     if wait:
         _require_receiver(c, result_url, timeout_url)
-    await _guard_payout(ctx, idempotency_key, amount, receiver_shortcode,
-                        f"Payment: KES {amount:,} to {receiver_shortcode} ({account_reference})")
+    kind = "tax" if command == "PayTaxToKRA" else "b2b"
+    over = await _guard_payout(ctx, idempotency_key, amount, receiver_shortcode,
+                               f"Payment: KES {amount:,} to {receiver_shortcode} ({account_reference})", kind)
     name, cred = _initiator(c)
     body: dict[str, Any] = {
         "Initiator": name,
@@ -945,8 +1024,8 @@ async def b2b_payment(
     }
     if requester_phone:
         body["Requester"] = helpers.normalize_phone(requester_phone)
-    sent = await _send_once("tax" if command == "PayTaxToKRA" else "b2b", idempotency_key,
-                            lambda: _post(c, path, body))
+    sent = await _send_once(kind, idempotency_key, lambda: _post(c, path, body),
+                            amount=amount, recipient=receiver_shortcode, over_budget_ok=over)
     return await _wait_for(sent, timeout_s, query_status=True) if wait else sent
 
 

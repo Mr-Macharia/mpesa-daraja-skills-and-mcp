@@ -324,3 +324,18 @@ def test_mock_hint_is_usable_and_warns_off_loopback(host, url, warns, monkeypatc
     res = run("mock", "--host", host, "--port", "0")
     assert res.exit_code == 0 and f"DARAJA_SIMULATOR_URL={url}" in res.output.replace("\n", "")
     assert ("Warning" in res.output) == warns
+
+
+def test_spend_table_json_csv(monkeypatch):
+    from mpesa_mcp import server
+
+    monkeypatch.setenv("DARAJA_DAILY_BUDGET", "1000")
+    assert "No payouts yet" in run("spend").output
+    server.state().reserve("a", "b2c", 300)
+    server.state().reserve("b", "b2b", 200)
+    res = run("spend")
+    assert res.exit_code == 0 and "500" in res.output and "KES 500 of 1,000 spent, KES 500 left" in res.output
+    assert json.loads(run("spend", "--json").output)["budgets"]["daily"]["remaining"] == 500
+    lines = run("spend", "--csv").output.splitlines()
+    assert lines[0] == "date,amount,fee,count,unknown_fee_count" and lines[1].endswith(",500,0,2,2")
+    assert run("spend", "--since", "nope").exit_code != 0

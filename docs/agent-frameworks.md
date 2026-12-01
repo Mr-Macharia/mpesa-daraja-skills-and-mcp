@@ -90,7 +90,7 @@ await generateText({ model, system: INSTRUCTIONS, tools: mpesaAiTools(daraja), p
 
 ## Approving payouts
 
-With MCP, a payout above `DARAJA_APPROVAL_THRESHOLD` asks for approval in the chat. Outside MCP, you pass `approve`. It receives a one-line summary and returns `True` to send, and it can be async (for example, to post to Slack and wait for a reply). If you don't pass `approve`, payouts above the threshold are refused and nothing is sent.
+With MCP, a payout above `DARAJA_APPROVAL_THRESHOLD` asks for approval in the chat. Outside MCP, you pass `approve`. It receives a one-line summary and returns `True` to send, and it can be async (for example, to post to Slack and wait for a reply). If you don't pass `approve`, payouts above the threshold are refused and nothing is sent. The same applies to a B2C, B2B or tax payout that would go over `DARAJA_DAILY_BUDGET` or `DARAJA_MONTHLY_BUDGET` (whole shillings, per EAT day and month; failed payouts don't count).
 
 ```python
 tools = mpesa_tools(toolsets={"payouts"}, approve=lambda summary: input(f"{summary} [y/N] ") == "y")
