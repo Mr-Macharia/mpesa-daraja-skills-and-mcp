@@ -50,7 +50,7 @@ Building a whole use case rather than one API call? Start from a recipe:
 | Subscriptions and repeat charges | `daraja-recurring-billing` |
 | An AI agent that sells and takes payment | `daraja-agent-storefront` |
 
-New to Daraja, or want a guided tutorial in the sandbox? Use `daraja-teach-me`.
+New to Daraja, or want a guided tutorial in the sandbox? Use `daraja-teach-me` in a coding agent that can run commands. In a chat app that can't (the Gemini app, Claude.ai), use `daraja-tutor`.
 
 ## Conventions shared by every API
 

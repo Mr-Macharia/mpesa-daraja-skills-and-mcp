@@ -54,6 +54,12 @@ def test_every_routed_skill_exists():
         assert (ROOT / "skills" / name / "SKILL.md").exists(), name
 
 
+def test_tutor_responses_match_fixtures():
+    res = subprocess.run([sys.executable, str(ROOT / "tools/build_tutor_responses.py"), "--check"],
+                         capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout
+
+
 def test_skills_in_sync_with_sources():
     res = subprocess.run([sys.executable, str(ROOT / "tools/sync_skills.py"), "--check"],
                          capture_output=True, text=True)

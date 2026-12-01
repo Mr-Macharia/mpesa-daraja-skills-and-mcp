@@ -907,10 +907,11 @@ SKILL_DIRS = {
     "copilot": (Path.home() / ".copilot" / "skills", Path(".agents") / "skills"),
     "gemini": (Path.home() / ".gemini" / "skills", Path(".agents") / "skills"),
     "windsurf": (Path.home() / ".codeium" / "windsurf" / "skills", Path(".windsurf") / "skills"),
+    "antigravity": (Path.home() / ".gemini" / "config" / "skills", Path(".agents") / "skills"),
 }
 DETECT = {"claude": Path.home() / ".claude", "codex": Path.home() / ".codex", "cursor": Path.home() / ".cursor",
           "copilot": Path.home() / ".copilot", "gemini": Path.home() / ".gemini",
-          "windsurf": Path.home() / ".codeium" / "windsurf"}
+          "windsurf": Path.home() / ".codeium" / "windsurf", "antigravity": Path.home() / ".gemini" / "config"}
 
 
 def _download_skills(dest: Path) -> Path:
@@ -940,7 +941,7 @@ def skills_install(
     source: Annotated[Path | None, typer.Option(help="A local skills/ folder instead of downloading.")] = None,
     as_json: JsonOpt = False,
 ) -> None:
-    """Copy the skills into Claude Code, Codex, Cursor, Copilot, Gemini or Windsurf."""
+    """Copy the skills into Claude Code, Codex, Cursor, Copilot, Gemini, Windsurf or Antigravity."""
     chosen = agent or [name for name, path in DETECT.items() if path.exists()]
     unknown = [a for a in chosen if a not in SKILL_DIRS]
     if unknown:
@@ -967,6 +968,36 @@ def skills_install(
     for name, target in done.items():
         console.print(f"[green]✓[/] {name}: {len(names)} skills → {target}")
     console.print("[dim]Restart the agent, then ask it to “take an M-Pesa payment”.[/]")
+
+
+@skills_app.command("export")
+def skills_export(
+    skill: Annotated[str, typer.Argument(help="The skill to export, e.g. daraja-tutor.")],
+    zip_: Annotated[bool, typer.Option("--zip", help="Write <skill>.zip, for upload to the Gemini app or Claude.ai.")] = False,
+    out: Annotated[Path, typer.Option(help="Folder to write into.")] = Path("."),
+    source: Annotated[Path | None, typer.Option(help="A local skills/ folder instead of downloading.")] = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Write one skill's files to a folder or a zip, for chat apps that take uploaded skills."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            src = source or _download_skills(Path(tmp))
+        except RuntimeError as exc:
+            _fail(str(exc), as_json)
+        if not (src / skill / "SKILL.md").exists():
+            names = sorted(p.name for p in src.iterdir() if (p / "SKILL.md").exists())
+            _fail(f"Unknown skill {skill}; choose from {', '.join(names)}", as_json)
+        out.mkdir(parents=True, exist_ok=True)
+        if zip_:
+            # The zip's top-level entry is the skill folder, as the upload dialogs expect.
+            path = Path(shutil.make_archive(str(out / skill), "zip", root_dir=src, base_dir=skill))
+        else:
+            path = out / skill
+            shutil.copytree(src / skill, path, dirs_exist_ok=True)
+    if as_json:
+        _print_json({"skill": skill, "path": str(path)})
+        return
+    console.print(f"[green]✓[/] {skill} → {path}")
 
 
 def upgrade_command(prefix: Path | None = None) -> list[str]:

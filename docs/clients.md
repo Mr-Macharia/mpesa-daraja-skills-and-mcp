@@ -29,6 +29,7 @@ Where they land:
 | Gemini CLI | `gemini-cli` | `.agents/skills/` | `~/.gemini/skills/` |
 | Windsurf | `windsurf` | `.windsurf/skills/` | `~/.codeium/windsurf/skills/` |
 | Cline | `cline` | `.agents/skills/` | `~/.agents/skills/` |
+| Antigravity | `antigravity` | `.agents/skills/` | `~/.gemini/config/skills/` |
 
 Claude Code users can install the **plugin** instead. It bundles all the skills *and* the MCP server, which runs through `uvx`, so [uv](https://docs.astral.sh/uv/) must be installed first:
 
@@ -66,6 +67,7 @@ The `add` command needs no keys:
 | Gemini CLI | `gemini mcp add --scope user mpesa uvx mpesa-daraja-mcp` |
 | Cursor (`~/.cursor/mcp.json`) | `{"mcpServers": {"mpesa": {"type": "stdio", "command": "uvx", "args": ["mpesa-daraja-mcp"]}}}` |
 | VS Code (`.vscode/mcp.json`) | `{"servers": {"mpesa": {"type": "stdio", "command": "uvx", "args": ["mpesa-daraja-mcp"]}}}` |
+| Antigravity (`~/.gemini/config/mcp_config.json`, or `.agents/mcp_config.json` for one project) | `{"mcpServers": {"mpesa": {"command": "uvx", "args": ["mpesa-daraja-mcp"]}}}`. Antigravity has no documented terminal command for this, so `mpesa init` doesn't add it; edit the file or use `/mcp` in the agent. |
 | Others (`mcpServers` JSON) | `{"mcpServers": {"mpesa": {"command": "uvx", "args": ["mpesa-daraja-mcp"]}}}` |
 
 Then put your keys in one of these. The server reads them on start; restart it after editing.
@@ -125,3 +127,18 @@ Load only the tool groups you use, e.g. `DARAJA_TOOLSETS=stk` for checkout alone
 ## 4. Check it works
 
 Ask your agent: *"Check my M-Pesa credentials, then send a KES 1 STK push to 07XXXXXXXX and tell me the result."* It should call `mpesa_check_credentials`, then `mpesa_stk_push_and_wait`.
+
+## Chat apps: the Gemini app and Claude.ai
+
+These apps can't run commands or MCP servers, so they get one skill: `daraja-tutor`, a chat-only tutor that shows recorded Daraja responses instead of live calls. Download it as a zip:
+
+```bash
+uvx mpesa-daraja-mcp skills export daraja-tutor --zip
+```
+
+This writes `daraja-tutor.zip` in the current folder. Then upload it:
+
+- **Gemini app:** Settings, then Skills, then upload `daraja-tutor.zip`.
+- **Claude.ai:** Settings, then Capabilities, then Skills, then upload `daraja-tutor.zip`.
+
+Start a new chat and say "teach me M-Pesa". The tutor never asks for your Daraja keys; don't paste them into a chat.

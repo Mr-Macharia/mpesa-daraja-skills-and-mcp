@@ -120,6 +120,35 @@ def test_skills_install_from_a_local_folder(tmp_path):
     assert (target / "daraja-x" / "SKILL.md").exists() and not (target / "not-a-skill").exists()
 
 
+SKILLS_SRC = Path(__file__).resolve().parents[2] / "skills"
+
+
+def test_skills_export_tutor_zip(tmp_path):
+    import zipfile
+
+    res = run("skills", "export", "daraja-tutor", "--zip", "--out", str(tmp_path), "--source", str(SKILLS_SRC), "--json")
+    assert res.exit_code == 0, res.output
+    names = zipfile.ZipFile(json.loads(res.output)["path"]).namelist()
+    assert {"daraja-tutor/SKILL.md", "daraja-tutor/lessons.md", "daraja-tutor/responses.md"} <= set(names)
+    assert all(n.startswith("daraja-tutor") for n in names)
+
+
+def test_skills_export_unknown_skill(tmp_path):
+    res = run("skills", "export", "nope", "--out", str(tmp_path), "--source", str(SKILLS_SRC))
+    assert res.exit_code != 0 and "daraja-tutor" in res.output
+
+
+def test_skills_install_antigravity(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    src = tmp_path / "skills"
+    (src / "daraja-x").mkdir(parents=True)
+    (src / "daraja-x" / "SKILL.md").write_text("---\nname: daraja-x\n---\n")
+    res = run("skills", "install", "-a", "antigravity", "--project", "--source", str(src))
+    assert res.exit_code == 0, res.output
+    assert (tmp_path / ".agents" / "skills" / "daraja-x" / "SKILL.md").exists()
+    assert commands.SKILL_DIRS["antigravity"][0] == Path.home() / ".gemini" / "config" / "skills"
+
+
 def test_up_writes_private_env_and_compose(tmp_path):
     res = run("up", "--dir", str(tmp_path / "srv"), "--domain", "pay.example.com", "--no-start")
     assert res.exit_code == 0, res.output
