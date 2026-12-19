@@ -7,7 +7,7 @@ export {
 export type { Approver, Budgets, Guardrails, Period } from "./guardrails.ts";
 export {
   basicAuthHeader, correlationIds, maskPhone, normalizePhone, parseAccountBalance, parseCallback, securityCredential, stkPassword,
-  timestamp, validateAmount,
+  timestamp, UNTRUSTED_NOTE, validateAmount, wrapUntrusted,
 } from "./helpers.ts";
 export type { Parsed } from "./helpers.ts";
 export { checkFilter, ledgerRows, MemoryStore, OPEN_STATUSES } from "./store.ts";

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import {
   correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
-  stkPassword, timestamp, validate, validateAmount,
+  stkPassword, timestamp, validate, validateAmount, wrapUntrusted,
 } from "../src/index.ts";
 import { MAGIC_PHONES, OUTCOMES, parseScenarios, SANDBOX_PASSKEY, STARTING_WALLET, World } from "../src/simulator.ts";
 
@@ -181,4 +181,8 @@ describe("scenarios", () => {
       assert.equal(STARTING_WALLET - w.customer("254712345678").balance, c.moves_money ? 100 : 0);
     });
   }
+});
+
+describe("untrusted", () => {
+  for (const c of load("untrusted.json").cases) test(c.name, () => assert.deepEqual(wrapUntrusted(c.input), c.expected));
 });
