@@ -140,10 +140,14 @@ def tool(annotations: ToolAnnotations, toolset: str = "core"):
         if inspect.iscoroutinefunction(fn):
             @functools.wraps(fn)
             async def wrapped(*args, **kwargs):
+                bound = CLIENT.set(_client_of(kwargs.get("ctx"))) if "ctx" in kwargs else None
                 try:
                     return helpers.wrap_untrusted(await fn(*args, **kwargs))
                 except EXPECTED_ERRORS as exc:
                     raise ToolError(str(exc)) from exc
+                finally:
+                    if bound is not None:
+                        CLIENT.reset(bound)
         else:
             @functools.wraps(fn)
             def wrapped(*args, **kwargs):
@@ -285,6 +289,20 @@ class Approval(BaseModel):
 
 # Set by callers outside MCP (mpesa_mcp.agent): asked instead of an elicitation prompt.
 # Receives the summary, returns True to send.
+# The remote server's client name for the current tool call (None for stdio, CLI and adapters).
+CLIENT: ContextVar[str | None] = ContextVar("CLIENT", default=None)
+
+
+def _client_of(ctx: Context | None) -> str | None:
+    """The client name remote.Gateway put on this call's HTTP request, if any."""
+    try:
+        request = ctx.request_context.request if ctx is not None else None
+    except ValueError:  # no request context (called outside MCP)
+        return None
+    state = getattr(getattr(request, "scope", None), "get", lambda *_: None)("state") or {}
+    return state.get("mpesa_client")
+
+
 APPROVER: ContextVar[Callable[[str], bool | Awaitable[bool]] | None] = ContextVar("APPROVER", default=None)
 
 
@@ -421,7 +439,7 @@ async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
     """
     st = state()
     try:
-        previous = st.reserve(key, kind, amount, recipient, budgets(), over_budget_ok)
+        previous = st.reserve(key, kind, amount, recipient, budgets(), over_budget_ok, client=CLIENT.get())
     except BudgetExceeded as exc:  # another payout used the budget after the check above
         raise PermissionError(f"{exc} Nothing was sent.") from None
     if previous is not None:
@@ -785,6 +803,7 @@ async def stk_push(
     party_b: str | None = None,
     callback_url: str | None = None,
     idempotency_key: str | None = None,
+    ctx: Context | None = None,
 ) -> Outcome:
     """Send an M-Pesa Express (STK Push) PIN prompt and return immediately with status ACCEPTED.
 
@@ -806,6 +825,7 @@ async def stk_push_and_wait(
     party_b: str | None = None,
     idempotency_key: str | None = None,
     timeout_s: int = STK_WAIT_DEFAULT_S,
+    ctx: Context | None = None,
 ) -> Outcome:
     """Send an STK Push and wait for the final result (SUCCESS / FAILED / UNKNOWN) in one call.
 
@@ -1040,6 +1060,7 @@ async def b2b_express_checkout(
     partner_name: str,
     idempotency_key: str,
     callback_url: str | None = None,
+    ctx: Context | None = None,
 ) -> Outcome:
     """Push a USSD prompt to a merchant's till operator to pay your Paybill (B2B Express Checkout)."""
     c = client()
@@ -1227,6 +1248,7 @@ async def ratiba_create_standing_order(
     description: str = "Standing order",
     till: bool = False,
     callback_url: str | None = None,
+    ctx: Context | None = None,
 ) -> Outcome:
     """Create an M-Pesa Ratiba standing order (the customer consents with their PIN). One order per phone + name.
     Dates YYYYMMDD. frequency: 1 one-off, 2 daily, 3 weekly, 4 monthly, 5 bi-monthly,

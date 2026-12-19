@@ -17,7 +17,7 @@ Your Daraja keys stay on your server. Nobody else holds them.
 
 `mpesa serve --http` serves MCP over streamable HTTP at `/mcp`, and Daraja callbacks at `/cb/<DARAJA_CALLBACK_TOKEN>/…` on the same port, so one public HTTPS URL covers both.
 
-- **A token is required.** Clients send `Authorization: Bearer <DARAJA_MCP_TOKEN>`. The server refuses to start without a token of 32+ characters. `/healthz` is open, and callbacks are protected by the secret token in their path (Safaricom sends no auth header).
+- **A token is required.** Clients send `Authorization: Bearer <token>`. The server refuses to start without a token of 32+ characters. Set either `DARAJA_MCP_TOKEN` or `DARAJA_MCP_TOKENS`, not both (see [One token per client](#one-token-per-client)). `/healthz` is open, and callbacks are protected by the secret token in their path (Safaricom sends no auth header).
 - **It starts cautious.** Unless you set them, `DARAJA_READ_ONLY=true` (no money tools) and `DARAJA_APPROVAL_THRESHOLD=0` (every payout asks in the chat). Collections (STK Push) never ask, because the customer enters their PIN.
 - **To let agents move money**, set `DARAJA_READ_ONLY=false`, and raise the threshold if small payouts shouldn't ask. Add `DARAJA_ALLOWED_RECIPIENTS` for payroll-style setups.
 
@@ -70,9 +70,25 @@ Any MCP client that supports streamable HTTP:
 
 For n8n, see [n8n.md](n8n.md).
 
+
+## One token per client
+
+Give each client (n8n, a teammate, a cloud agent) its own token, so you can revoke one without changing the others:
+
+```bash
+DARAJA_MCP_TOKENS="n8n:pay:<token>,alice:read:<token>"
+```
+
+- **Entries** are `name:scope:token`, separated by commas. Names use letters, digits, `_` and `-` (up to 32) and must be unique. Tokens need 32+ characters, must be unique, and can't contain `,` or `:`. `secrets.token_urlsafe(32)` fits.
+- **`read`** clients never see or call tools that move money or write.
+- **`pay`** clients get the tools the server allows. `DARAJA_READ_ONLY=true` (the hosted default) still wins, so set `DARAJA_READ_ONLY=false` for `pay` to matter. The approval threshold, allowlist and budgets still apply.
+- **Revoke** a client by removing its entry and restarting the server.
+- **Records:** each payment stores the client's name, shown by `mpesa history` and `mpesa_list_requests`. Tokens are never logged.
+- **`DARAJA_MCP_TOKEN`** still works as one client named `default`: `read`, or `pay` when `DARAJA_READ_ONLY=false`. Setting both variables stops the server from starting.
+
 ## Checklist
 
 - [ ] `.env` is not committed and is readable only by you.
-- [ ] `DARAJA_MCP_TOKEN` and `DARAJA_CALLBACK_TOKEN` are long and random, and different.
+- [ ] `DARAJA_MCP_TOKEN` (or each `DARAJA_MCP_TOKENS` token) and `DARAJA_CALLBACK_TOKEN` are long and random, and different.
 - [ ] `DARAJA_ENV=sandbox` until you have tested the full flow.
 - [ ] Before production: `DARAJA_ALLOW_LIVE_MONEY_MOVEMENT=true` is a conscious choice, with an approval threshold set.

@@ -279,7 +279,7 @@ def test_history_table_json_csv_and_masking():
     data = json.loads(run("history", "--json", "--status", "success").output)
     assert [r["key"] for r in data] == ["k1"] and data[0]["created_at"].endswith("+03:00")
     lines = run("history", "--csv").output.splitlines()
-    assert lines[0] == "key,kind,status,created_at,updated_at,phone,amount,receipt,result_code"
+    assert lines[0] == "key,kind,status,created_at,updated_at,phone,amount,receipt,result_code,client"
     assert lines[1].startswith("'=cmd,b2c,FAILED") and "2547****4149,5,QK1,0" in lines[2]
     assert "254708374149" in run("history", "--csv", "--full").output
 

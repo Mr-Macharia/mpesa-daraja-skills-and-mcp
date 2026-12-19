@@ -114,6 +114,7 @@ Tool annotations mark money-moving tools as `destructiveHint`, so MCP clients as
 | `DARAJA_FORWARD_URL` | | Your app's endpoint. Each callback is POSTed on to it, signed. See [forwarding](https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/docs/forwarding.md) |
 | `DARAJA_FORWARD_SECRET` | with forwarding | 16+ random characters, used for the `X-Mpesa-Signature` HMAC |
 | `DARAJA_MCP_TOKEN` | HTTP mode | 32+ random characters; clients send `Authorization: Bearer <token>` |
+| `DARAJA_MCP_TOKENS` | HTTP mode, instead of `DARAJA_MCP_TOKEN` | One token per client: `name:scope:token,…`, scope `read` (no money tools) or `pay` |
 | `DARAJA_MCP_HOST`, `DARAJA_MCP_PORT` | | HTTP mode bind address and port (default `127.0.0.1:8000`) |
 
 ## Commands and configuration files
@@ -149,7 +150,7 @@ To register by hand: `claude mcp add --scope user mpesa -- uvx mpesa-daraja-mcp`
 
 ## Remote access (HTTP mode)
 
-`mpesa serve --http` serves MCP at `/mcp` and Daraja callbacks at `/cb/<token>/…` on one port, for n8n, cloud agents and teammates. It needs `DARAJA_MCP_TOKEN`, and starts read-only with every payout needing approval unless you say otherwise. Docker, HTTPS and n8n guides: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/docs/self-hosting.md
+`mpesa serve --http` serves MCP at `/mcp` and Daraja callbacks at `/cb/<token>/…` on one port, for n8n, cloud agents and teammates. It needs `DARAJA_MCP_TOKEN`, or `DARAJA_MCP_TOKENS` for one named token per client, and starts read-only with every payout needing approval unless you say otherwise. Docker, HTTPS and n8n guides: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/docs/self-hosting.md
 
 ## Results and callbacks
 

@@ -29,7 +29,8 @@ OPEN_STATUSES = (ACCEPTED, UNKNOWN, SENDING)
 BUDGET_KINDS = ("b2c", "b2b", "tax")
 SPENDING = (SENDING, ACCEPTED, UNKNOWN, SUCCESS)  # FAILED releases its amount
 EAT = timezone(timedelta(hours=3), "EAT")
-_LEDGER_COLUMNS = (("amount", "INTEGER"), ("recipient", "TEXT"), ("fee", "INTEGER"))
+# Added after the first release; older databases gain them on open.
+_LEDGER_COLUMNS = (("amount", "INTEGER"), ("recipient", "TEXT"), ("fee", "INTEGER"), ("client", "TEXT"))
 
 
 class BudgetExceeded(PermissionError):
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS requests (
     amount     INTEGER,
     recipient  TEXT,
     fee        INTEGER,
+    client     TEXT,
     attempts   INTEGER NOT NULL DEFAULT 1,
     response   TEXT,
     created_at REAL NOT NULL,
@@ -145,7 +147,8 @@ class Store:
             return self._spent(time.time() if now is None else now)
 
     def reserve(self, key: str, kind: str, amount: int | None = None, recipient: str | None = None,
-                budgets: dict[str, int] | None = None, over_budget_ok: bool = False) -> RequestRecord | None:
+                budgets: dict[str, int] | None = None, over_budget_ok: bool = False,
+                client: str | None = None) -> RequestRecord | None:
         """Claim key for one send. None means the caller may send; otherwise the existing record.
 
         Atomic across threads (the lock) and processes sharing the file (BEGIN IMMEDIATE).
@@ -155,6 +158,7 @@ class Store:
         With budgets ({"daily"/"monthly": KES}) and a budgeted kind, a send that would take the
         current EAT day's or month's spend over a limit raises BudgetExceeded in the same
         transaction, unless over_budget_ok (a human approved it). Duplicates are never checked.
+        client (the remote server's client name) is stored on a new or re-armed key, never a duplicate.
         """
         now = time.time()
         with self._lock, self._tx():
@@ -167,14 +171,15 @@ class Store:
                         raise BudgetExceeded(period, limit, spent[period], amount)
             if row is None:
                 self._db.execute(
-                    "INSERT INTO requests(key, kind, status, amount, recipient, attempts, created_at, updated_at) "
-                    "VALUES (?,?,?,?,?,1,?,?)", (key, kind, SENDING, amount, recipient, now, now))
+                    "INSERT INTO requests(key, kind, status, amount, recipient, client, attempts, created_at, "
+                    "updated_at) "
+                    "VALUES (?,?,?,?,?,?,1,?,?)", (key, kind, SENDING, amount, recipient, client, now, now))
             elif row[0] == FAILED:
                 self._db.execute(
                     # created_at moves to now: the new attempt spends today's and this month's budget.
-                    "UPDATE requests SET status = ?, kind = ?, amount = ?, recipient = ?, "
+                    "UPDATE requests SET status = ?, kind = ?, amount = ?, recipient = ?, client = ?, "
                     "attempts = attempts + 1, created_at = ?, updated_at = ? WHERE key = ?",
-                    (SENDING, kind, amount, recipient, now, now, key))
+                    (SENDING, kind, amount, recipient, client, now, now, key))
                 self._db.execute("DELETE FROM request_ids WHERE key = ?", (key,))
         if row is None or row[0] == FAILED:
             return None
@@ -227,16 +232,17 @@ class Store:
             if value is not None:
                 where.append(clause)
                 args.append(value)
-        sql = "SELECT key, kind, status, attempts, created_at, updated_at FROM requests"
+        sql = "SELECT key, kind, status, attempts, created_at, updated_at, client FROM requests"
         if where:
             sql += " WHERE " + " AND ".join(where)
         with self._lock:
             rows = self._db.execute(sql + " ORDER BY created_at DESC, rowid DESC LIMIT ?", (*args, limit)).fetchall()
             out = []
-            for key, k, st, attempts, created, updated in rows:
+            for key, k, st, attempts, created, updated, client in rows:
                 ids = [r[0] for r in self._db.execute("SELECT id FROM request_ids WHERE key = ?", (key,))]
                 out.append({"key": key, "kind": k, "status": UNKNOWN if st == SENDING else st,
-                            "attempts": attempts, "created_at": created, "updated_at": updated, "ids": ids})
+                            "attempts": attempts, "created_at": created, "updated_at": updated, "ids": ids,
+                            "client": client})
         return out
 
     def ledger(self, since: float | None = None, until: float | None = None,

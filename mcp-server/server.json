@@ -166,7 +166,13 @@
         },
         {
           "name": "DARAJA_MCP_TOKEN",
-          "description": "Bearer token for HTTP mode (32+ random characters)",
+          "description": "Bearer token for HTTP mode (32+ random characters); one client named default",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "DARAJA_MCP_TOKENS",
+          "description": "Named HTTP-mode tokens instead of DARAJA_MCP_TOKEN: name:scope:token,... with scope read or pay",
           "isRequired": false,
           "isSecret": true
         },

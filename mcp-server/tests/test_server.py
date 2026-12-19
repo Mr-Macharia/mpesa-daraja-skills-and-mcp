@@ -587,6 +587,14 @@ def test_old_database_gains_ledger_columns(tmp_path):
     assert st.get_request("k").status == "SUCCESS"
     Store(path)  # opening again is a no-op
     assert st.reserve("n", "b2c", 50, "254712345678") is None
+    assert st.reserve("c", "b2c", 50, "254712345678", client="n8n") is None
+    rows = {r["key"]: r["client"] for r in st.list_requests()}
+    assert rows == {"k": None, "n": None, "c": "n8n"}  # no client: stdio, CLI, older rows
+    st.reserve("c", "b2c", 50, "254712345678", client="bob")  # a duplicate keeps the first client
+    assert {r["key"]: r["client"] for r in st.list_requests()}["c"] == "n8n"
+    st.save_request("c", "b2c", "FAILED", {}, [])
+    assert st.reserve("c", "b2c", 50, "254712345678", client="bob") is None  # a retry is bob's send
+    assert {r["key"]: r["client"] for r in st.list_requests()}["c"] == "bob"
 
 
 def test_budget_race_lets_one_reserve_through(tmp_path):

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- HTTP mode: `DARAJA_MCP_TOKENS` gives each client its own named token, scoped `read` (money and write tools hidden) or `pay`. Each payment record stores the client's name, shown in `mpesa history` (also CSV) and `mpesa_list_requests`. `DARAJA_MCP_TOKEN` keeps working as one client named `default`.
+
 ### Changed
 
 - n8n: the M-Pesa Trigger's webhook path is now `callback` instead of `mpesa`, so its Production URL works as a C2B Validation or Confirmation URL. **Breaking:** update any callback URL ending in `/mpesa` that you pasted into M-Pesa Daraja nodes or registered for C2B.

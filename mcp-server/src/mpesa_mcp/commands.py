@@ -739,7 +739,7 @@ def result(
     _show_outcome(_run_tool(server.get_result(id), as_json), as_json)
 
 
-HISTORY_CSV = ("key", "kind", "status", "created_at", "updated_at", "phone", "amount", "receipt", "result_code")
+HISTORY_CSV = ("key", "kind", "status", "created_at", "updated_at", "phone", "amount", "receipt", "result_code", "client")
 
 
 def _csv_cell(value: Any) -> str:
