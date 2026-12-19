@@ -31,14 +31,16 @@ beforeEach(() => {
   };
 });
 
-function ctx({ params, creds = CREDS, staticData = {}, items = 1, body, query = {} }) {
+function ctx({ params, creds = CREDS, staticData = {}, items = 1, body, query = {}, redis, http }) {
   return {
     staticData,
-    getCredentials: async () => creds,
+    getCredentials: async (name) => (name === "mpesaIdempotencyRedis" ? redis : creds),
+    helpers: { httpRequest: http },
     getWorkflowStaticData: () => staticData,
     getInputData: () => Array.from({ length: items }, () => ({ json: {} })),
     getNodeParameter: (name, _i, fallback) => (name in params ? params[name] : fallback),
-    getNode: () => ({ name: "M-Pesa Daraja", type: "mpesaDaraja", typeVersion: 1, parameters: {} }),
+    getNode: () => ({ name: "M-Pesa Daraja", type: "mpesaDaraja", typeVersion: 1, parameters: {},
+      credentials: redis ? { mpesaIdempotencyRedis: { id: "1", name: "Redis" } } : undefined }),
     continueOnFail: () => params.continueOnFail === true,
     getBodyData: () => body,
     getQueryData: () => query,
@@ -254,4 +256,78 @@ test("budgets: over budget needs Approved, and Get Spend reports what is left", 
   const [[item]] = await run(ctx({ params: { operation: "spend" }, creds, staticData }));
   assert.deepEqual(item.json.budgets.daily, { limit: 800, spent: 1000, remaining: 0 });
   await assert.rejects(run(ctx({ params: { operation: "spend" }, creds: { ...CREDS, dailyBudget: "lots" } })), /whole shillings/);
+});
+
+// ---- Optional Redis idempotency store (feature 23)
+
+/** A fake Redis REST endpoint shared by several executions: SET NX on one Set of keys. */
+function fakeRedis() {
+  const keys = new Set();
+  const sent = [];
+  const http = async (o) => {
+    sent.push(o);
+    const [, key] = o.body;
+    if (keys.has(key)) return { result: null };
+    keys.add(key);
+    return { result: "OK" };
+  };
+  return { keys, sent, http };
+}
+const REDIS = { url: "https://redis.example.com", token: "secret-token" };
+
+test("store claim: two executions with separate static data send once", async () => {
+  const { StaticDataStore } = require("../dist/nodes/shared.js");
+  const keys = new Set();
+  const claim = async (k) => (keys.has(k) ? false : (keys.add(k), true));
+  const [a, b] = await Promise.all([new StaticDataStore({}, claim).reserve("k", "b2c"), new StaticDataStore({}, claim).reserve("k", "b2c")]);
+  assert.equal([a, b].filter((r) => r === undefined).length, 1);
+  assert.equal([a, b].find(Boolean).status, "UNKNOWN");
+});
+
+test("store claim: a FAILED re-send claims key#2; a claim error sends nothing", async () => {
+  const { StaticDataStore } = require("../dist/nodes/shared.js");
+  const claimed = [];
+  const store = new StaticDataStore({}, async (k) => (claimed.push(k), true));
+  await store.reserve("k", "b2c");
+  await store.saveRequest({ key: "k", kind: "b2c", status: "FAILED", response: {}, ids: [] });
+  assert.equal(await store.reserve("k", "b2c"), undefined);
+  assert.deepEqual(claimed, ["k#1", "k#2"]);
+  const broken = new StaticDataStore({}, async () => { throw new Error("down"); });
+  await assert.rejects(broken.reserve("x", "b2c"), /down/);
+  assert.equal(await broken.getRequest("x"), undefined);
+});
+
+test("redis store: parallel executions send once, and a lost-static-data rerun sends nothing", async () => {
+  const r = fakeRedis();
+  const opts = { params: b2c, redis: REDIS, http: r.http };
+  const results = await Promise.all([run(ctx({ ...opts, staticData: {} })), run(ctx({ ...opts, staticData: {} }))]);
+  assert.equal(calls.filter((c) => c.path.includes("b2c")).length, 1);
+  assert.ok(results.some(([[i]]) => i.json.duplicate === true && i.json.status === "UNKNOWN"));
+  const [[rerun]] = await run(ctx({ ...opts, staticData: {} })); // crash: static data never saved
+  assert.equal(rerun.json.status, "UNKNOWN");
+  assert.equal(calls.filter((c) => c.path.includes("b2c")).length, 1);
+  assert.deepEqual(r.sent[0].body, ["SET", "mpesa:sandbox:174379:r-1#1", "1", "NX"]);
+  assert.equal(r.sent[0].headers.Authorization, "Bearer secret-token");
+  assert.equal(r.sent[0].url, REDIS.url);
+});
+
+test("redis store: an HTTP error or http:// URL refuses the send without echoing the token", async () => {
+  const http = async () => { throw Object.assign(new Error("Bearer secret-token rejected"), { httpCode: "401" }); };
+  const [[item]] = await run(ctx({ params: { ...b2c, continueOnFail: true }, redis: REDIS, http }));
+  assert.match(item.json.error, /Idempotency store error \(HTTP 401\)/);
+  assert.doesNotMatch(item.json.error, /secret-token/);
+  await assert.rejects(run(ctx({ params: b2c, redis: { ...REDIS, url: "http://redis.example.com" }, http })), /https:\/\//);
+  assert.equal(calls.some((c) => c.path.includes("b2c")), false);
+});
+
+test("approval threshold applies only with a store attached", async () => {
+  const creds = { ...CREDS, approvalThreshold: "1000" };
+  const small = { ...b2c, amount: 10, approved: false };
+  await assert.rejects(run(ctx({ params: small, creds })), /Every payout needs/);
+  const r = fakeRedis();
+  const [[ok]] = await run(ctx({ params: small, creds, redis: REDIS, http: r.http }));
+  assert.equal(ok.json.status, "ACCEPTED");
+  await assert.rejects(run(ctx({ params: { ...small, amount: 5000, idempotencyKey: "r-2" }, creds, redis: REDIS, http: r.http })),
+    /above the Approval Threshold/);
+  await assert.rejects(run(ctx({ params: { ...small, idempotencyKey: "r-3" }, redis: REDIS, http: r.http })), /not approved/);
 });

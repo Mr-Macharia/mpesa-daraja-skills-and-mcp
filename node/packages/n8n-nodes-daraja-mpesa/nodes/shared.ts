@@ -3,7 +3,7 @@
  * workflow's static data so idempotency keys and callback results outlive one execution.
  */
 
-import type { IDataObject } from "n8n-workflow";
+import type { IDataObject, IHttpRequestOptions } from "n8n-workflow";
 import type { Daraja, Parsed, RequestRecord, ReserveOptions, Status, Store } from "mpesa-daraja";
 
 // mpesa-daraja is ESM and n8n loads nodes with require(), so it is imported dynamically.
@@ -25,7 +25,11 @@ interface Data {
  */
 export class StaticDataStore implements Store {
   private d: Data;
-  constructor(staticData: IDataObject) {
+  /**
+   * claim(key) claims a key outside n8n (the optional Redis store) and returns false when another
+   * execution already holds it. Without it, keys are claimed in this execution's static data only.
+   */
+  constructor(staticData: IDataObject, private claim?: (key: string) => Promise<boolean>) {
     staticData.mpesa ??= { requests: {}, index: {}, results: [] };
     this.d = staticData.mpesa as unknown as Data;
   }
@@ -36,14 +40,23 @@ export class StaticDataStore implements Store {
   }
 
   /**
-   * Claim a key for one send (same rules as MemoryStore). Safe within one execution only: parallel
-   * executions each hold their own copy of static data, and n8n saves static data only when an
-   * execution ends, so a crash mid-execution loses the reservation. Tests and the README pin both limits.
+   * Claim a key for one send (same rules as MemoryStore). Without claim it is safe within one execution
+   * only: parallel executions each hold their own copy of static data, and n8n saves static data only when
+   * an execution ends, so a crash mid-execution loses the reservation (README Limits). With claim, each
+   * attempt (key#1, key#2 after a FAILED re-send) is claimed outside n8n before the send; a lost claim
+   * returns UNKNOWN so nothing is sent, and a claim error is thrown so nothing is sent.
    */
-  async reserve(key: string, kind: string, opts: ReserveOptions = {}) {
+  async reserve(key: string, kind: string, opts: ReserveOptions = {}): Promise<RequestRecord | undefined> {
     const { checkBudgets } = await lib(); // loaded before the check: no await between check and write
-    const prev = this.d.requests[key];
+    let prev = this.d.requests[key];
     if (prev && prev.status !== "FAILED") return structuredClone(prev);
+    if (this.claim) {
+      checkBudgets(Object.values(this.d.requests), kind, opts, Date.now() / 1000); // refuse before claiming
+      const attempt = (prev?.attempts ?? 0) + 1;
+      if (!(await this.claim(`${key}#${attempt}`))) return { key, kind, status: "UNKNOWN", response: {}, ids: [] };
+      prev = this.d.requests[key]; // another item in this execution may have reserved it during the await
+      if (prev && prev.status !== "FAILED") return structuredClone(prev);
+    }
     const now = Date.now() / 1000;
     checkBudgets(Object.values(this.d.requests), kind, opts, now);
     for (const id of prev?.ids ?? []) if (this.d.index[id] === key) delete this.d.index[id];
@@ -96,7 +109,27 @@ export class StaticDataStore implements Store {
   }
 }
 
-export async function client(creds: IDataObject, store: Store, approved = false): Promise<Daraja> {
+/** external: an idempotency store is attached, so a crash or parallel run cannot pay twice and the threshold applies. */
+/** Claims key in the Redis REST store with SET NX. Errors name the store, never the token. */
+export function redisClaim(http: (o: IHttpRequestOptions) => Promise<any>, redis: IDataObject, prefix: string) {
+  const url = typeof redis.url === "string" ? redis.url.trim() : "";
+  if (!url.startsWith("https://")) throw new Error("Idempotency store REST URL must start with https://. Nothing was sent.");
+  return async (key: string) => {
+    let res: any;
+    try {
+      res = await http({ method: "POST", url, json: true, headers: { Authorization: `Bearer ${redis.token}` },
+        body: ["SET", `${prefix}${key}`, "1", "NX"] });
+    } catch (exc) {
+      const code = (exc as { httpCode?: string; statusCode?: number })?.httpCode ?? (exc as { statusCode?: number })?.statusCode;
+      throw new Error(`Idempotency store error${code ? ` (HTTP ${code})` : ""}: could not claim '${key}'. Nothing was sent.`);
+    }
+    if (res?.result === "OK") return true;
+    if (res && "result" in res && res.result === null) return false;
+    throw new Error(`Idempotency store error: unexpected reply claiming '${key}'. Nothing was sent.`);
+  };
+}
+
+export async function client(creds: IDataObject, store: Store, approved = false, external = false): Promise<Daraja> {
   const { Daraja } = await lib();
   const text = (k: string) => (typeof creds[k] === "string" && (creds[k] as string).trim()) || undefined;
   const kes = (k: string, label: string) => {
@@ -114,9 +147,9 @@ export async function client(creds: IDataObject, store: Store, approved = false)
     securityCredential: text("securityCredential"),
     allowLiveMoneyMovement: creds.allowLiveMoneyMovement === true,
     readOnly: creds.readOnly === true,
-    // Every payout needs Approved: static data is saved only when an execution ends, so a crash after a
-    // send loses the reservation and an automatic rerun could pay twice. A human approval step stops that.
-    approvalThreshold: 0,
+    // Without an external store every payout needs Approved: static data is saved only when an execution
+    // ends, so a crash after a send loses the reservation and an automatic rerun could pay twice.
+    approvalThreshold: external ? kes("approvalThreshold", "Approval Threshold") ?? 0 : 0,
     allowedRecipients: text("allowedRecipients")?.split(","),
     // Over budget is approved the same way, by the Approved field.
     dailyBudget: kes("dailyBudget", "Daily Budget"),

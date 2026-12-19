@@ -2,7 +2,7 @@ import { NodeOperationError } from "n8n-workflow";
 import type {
   IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodeType, INodeTypeDescription,
 } from "n8n-workflow";
-import { client, StaticDataStore } from "../shared.js";
+import { client, redisClaim, StaticDataStore } from "../shared.js";
 
 const MONEY = ["stkPush", "stkPushAndWait", "b2c", "b2b", "reverse"];
 const PAYOUTS = ["b2c", "b2b", "reverse"];
@@ -67,7 +67,7 @@ const properties: INodeProperties[] = [
   },
   {
     displayName: "Approved", name: "approved", type: "boolean", default: false,
-    description: "Whether a human approved this payout. Every B2C, B2B and reversal needs it; set it from an approval step, never from an AI agent.",
+    description: "Whether a human approved this payout. Every B2C, B2B and reversal needs it (with an idempotency store attached, only those above the Approval Threshold); set it from an approval step, never from an AI agent.",
     ...show(...PAYOUTS),
   },
 ];
@@ -84,22 +84,33 @@ export class MpesaDaraja implements INodeType {
     defaults: { name: "M-Pesa Daraja" },
     inputs: ["main"],
     outputs: ["main"],
-    credentials: [{ name: "mpesaDarajaApi", required: true }],
+    credentials: [{ name: "mpesaDarajaApi", required: true }, { name: "mpesaIdempotencyRedis", required: false }],
     usableAsTool: true,
     properties,
   };
 
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
     const creds = (await this.getCredentials("mpesaDarajaApi")) as IDataObject;
-    const store = new StaticDataStore(this.getWorkflowStaticData("global"));
     const out: INodeExecutionData[] = [];
+    // Optional Redis store: every key is claimed there before a send, across executions and crashes.
+    const external = Boolean(this.getNode().credentials?.mpesaIdempotencyRedis);
+    let claim: ((key: string) => Promise<boolean>) | undefined;
+    if (external) {
+      const prefix = `mpesa:${creds.environment === "production" ? "production" : "sandbox"}:${String(creds.shortcode ?? "").trim()}:`;
+      try {
+        claim = redisClaim((o) => this.helpers.httpRequest(o), await this.getCredentials("mpesaIdempotencyRedis"), prefix);
+      } catch (exc) {
+        throw new NodeOperationError(this.getNode(), exc instanceof Error ? exc.message : String(exc));
+      }
+    }
+    const store = new StaticDataStore(this.getWorkflowStaticData("global"), claim);
 
     for (let i = 0; i < this.getInputData().length; i++) {
       const p = <T = string>(name: string, fallback?: T) => this.getNodeParameter(name, i, fallback) as T;
       const op = p("operation");
       const optional = (name: string) => p(name, "").trim() || undefined;
       try {
-        const daraja = await client(creds, store, PAYOUTS.includes(op) && p("approved", false));
+        const daraja = await client(creds, store, PAYOUTS.includes(op) && p("approved", false), external);
         const url = CALLBACK.includes(op) ? p("callbackUrl").trim() : "";
         const urls = { resultUrl: url, timeoutUrl: url && `${url}${url.includes("?") ? "&" : "?"}timeout=1` };
         const stk = () => ({
@@ -136,7 +147,9 @@ export class MpesaDaraja implements INodeType {
       } catch (exc) {
         let message = exc instanceof Error ? exc.message : String(exc);
         if (message.startsWith("Payout not approved")) {
-          message += " Every payout needs a human approval step that sets Approved (see the README).";
+          message += external
+            ? " Payouts above the Approval Threshold need a human approval step that sets Approved (see the README)."
+            : " Every payout needs a human approval step that sets Approved (see the README).";
         }
         if (MONEY.includes(op)) message += " Check the result before retrying, and retry only with the same idempotency key.";
         if (this.continueOnFail()) {

@@ -18,7 +18,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json --noEmit && esbuild index.ts credentials/MpesaDarajaApi.credentials.ts nodes/MpesaDaraja/MpesaDaraja.node.ts nodes/MpesaDarajaTrigger/MpesaDarajaTrigger.node.ts nodes/shared.ts --bundle --platform=node --format=cjs --target=node20 --external:n8n-workflow --inject:n8n-globals.ts --outbase=. --outdir=dist && node -e \"for (const d of ['MpesaDaraja','MpesaDarajaTrigger']) require('fs').copyFileSync('nodes/mpesa.svg', 'dist/nodes/'+d+'/mpesa.svg')\"",
+    "build": "tsc -p tsconfig.json --noEmit && esbuild index.ts credentials/MpesaDarajaApi.credentials.ts credentials/MpesaIdempotencyRedis.credentials.ts nodes/MpesaDaraja/MpesaDaraja.node.ts nodes/MpesaDarajaTrigger/MpesaDarajaTrigger.node.ts nodes/shared.ts --bundle --platform=node --format=cjs --target=node20 --external:n8n-workflow --inject:n8n-globals.ts --outbase=. --outdir=dist && node -e \"for (const d of ['MpesaDaraja','MpesaDarajaTrigger']) require('fs').copyFileSync('nodes/mpesa.svg', 'dist/nodes/'+d+'/mpesa.svg')\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test test/*.test.mjs",
     "prepublishOnly": "npm run build && npm test"
@@ -47,7 +47,8 @@
   "n8n": {
     "n8nNodesApiVersion": 1,
     "credentials": [
-      "dist/credentials/MpesaDarajaApi.credentials.js"
+      "dist/credentials/MpesaDarajaApi.credentials.js",
+      "dist/credentials/MpesaIdempotencyRedis.credentials.js"
     ],
     "nodes": [
       "dist/nodes/MpesaDaraja/MpesaDaraja.node.js",

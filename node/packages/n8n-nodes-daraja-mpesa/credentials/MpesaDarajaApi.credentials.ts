@@ -33,6 +33,10 @@ export class MpesaDarajaApi implements ICredentialType {
       description: "Comma-separated phones or shortcodes payouts may go to. Empty allows any.",
     },
     {
+      displayName: "Approval Threshold (KES)", name: "approvalThreshold", type: "string", default: "",
+      description: "Used only when an M-Pesa Idempotency Store credential is attached to the node: payouts above this need Approved. Empty, or no store, means every payout needs Approved.",
+    },
+    {
       displayName: "Daily Budget (KES)", name: "dailyBudget", type: "string", default: "",
       description: "Whole shillings of B2C, B2B and tax payouts per EAT day. Going over needs Approved. Empty means no limit. Counts payouts saved by earlier executions; parallel executions each hold a copy and can go over (see README Limits).",
     },
