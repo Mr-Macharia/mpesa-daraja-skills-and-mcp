@@ -16,7 +16,8 @@ Agent Skills for building Safaricom M-Pesa Daraja integrations. Each folder hold
 | [`daraja-ratiba`](daraja-ratiba/SKILL.md) | Standing orders / recurring payments | |
 | [`daraja-bill-manager`](daraja-bill-manager/SKILL.md) | E-invoices, reminders, receipts | |
 | [`daraja-callbacks`](daraja-callbacks/SKILL.md) | Webhook receivers for every API | `scripts/parse_callback.py` |
-| [`daraja-sandbox-setup`](daraja-sandbox-setup/SKILL.md) | Sandbox app, test credentials, smoke tests, go-live | |
+| [`daraja-sandbox-setup`](daraja-sandbox-setup/SKILL.md) | Sandbox app, test credentials, smoke tests | |
+| [`daraja-go-live`](daraja-go-live/SKILL.md) | Paybill/Till/Pochi choice, documents, production products, B2C approval, first real payment; dated sources | `sources.md` |
 | [`daraja-credentials-security`](daraja-credentials-security/SKILL.md) | Secret storage, SecurityCredential generation, leak response | `scripts/security_credential.py` |
 | [`daraja-troubleshooting`](daraja-troubleshooting/SKILL.md) | Error and result codes, debug procedure, retry policy | `scripts/explain_code.py`, `reference.md` |
 | [`daraja-teach-me`](daraja-teach-me/SKILL.md) | Sandbox-only tutor: roadmap by category, lessons with check questions, build-your-own-gateway track | `lessons.md`, `gateway-track.md` |

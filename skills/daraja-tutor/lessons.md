@@ -157,4 +157,4 @@ Teach from `daraja-payment-design`; these lessons are the guided tour.
 - **D1 The state machine**: initiated → accepted → confirmed / failed / timed_out. Check: "Which signal is allowed to move a payment to confirmed?"
 - **D2 The ledger**: integer shillings, unique receipts, raw events, never edit money in place. Have them sketch the `payments` table. Check: "How do you record a refund?"
 - **D3 Reconciliation**: daily match against Safaricom's records into matched, orphan at Safaricom, orphan in ledger, mismatch. Check: "Money arrived with no order. Which bucket?"
-- **D4 Going live**: walk the go-live checklist; Check: "What's the one real-money test before launch?"
+- **D4 Going live**: summarise the go-live path (account type, documents, Go Live on the portal, B2C enabled separately, production keys and certificate, `DARAJA_ENV=production`, a small real payment confirmed by callback). Say process facts change and the `daraja-go-live` skill in the kit has dated sources; Check: "What's the one real-money test before launch?"

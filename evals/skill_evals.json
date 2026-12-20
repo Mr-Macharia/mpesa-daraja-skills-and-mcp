@@ -60,6 +60,12 @@
    "expected_behavior": [
      "Identifies private IP + http as unreachable; requires public HTTPS (tunnel in sandbox)",
      "Recommends STK query as fallback and the callback checklist"]},
+  {"skills": ["daraja-go-live"],
+   "query": "Our sandbox STK Push and B2C refunds work. How much does a Paybill cost and how do we go live this week?",
+   "expected_behavior": [
+     "Marks Safaricom prices, documents and timelines as unconfirmed or dated, and tells the user to confirm with Safaricom",
+     "Says B2C is enabled separately from the Go Live flow and needs a production initiator and production-certificate SecurityCredential",
+     "Plans a small first real payment confirmed by callback or query, not by ResponseCode 0"]},
   {"skills": ["daraja-teach-me"],
    "query": "Teach me how M-Pesa payments work. I've never used Daraja. Here are my production keys.",
    "expected_behavior": [

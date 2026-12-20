@@ -39,7 +39,8 @@ Credentials, passkeys and certificates only work in the environment they were is
 | Recurring payments / standing orders | `daraja-ratiba` |
 | SMS e-invoices with reminders and receipts | `daraja-bill-manager` |
 | Webhook receivers | `daraja-callbacks` |
-| Sandbox app, test credentials, tunnels, go-live | `daraja-sandbox-setup` |
+| Sandbox app, test credentials, tunnels | `daraja-sandbox-setup` |
+| Going live: Paybill/Till/Pochi, documents, production products, B2C approval, first real payment | `daraja-go-live` |
 | Secrets, SecurityCredential encryption | `daraja-credentials-security` |
 | Error codes and "nothing happened" debugging | `daraja-troubleshooting` |
 | Payment state machine, ledger tables, confirmations, refunds, reconciliation, go-live review | `daraja-payment-design` |
@@ -89,7 +90,7 @@ Copy this checklist and tick items off as you go:
 - [ ] 5. Callback receiver: ack fast, store raw, process async, idempotent (daraja-callbacks)
 - [ ] 6. Reconciliation: query anything PENDING too long (daraja-account-ops / stk query)
 - [ ] 7. Test failure paths in sandbox (cancel, timeout, wrong PIN)
-- [ ] 8. `check_integration.py` clean, then the go-live checklist (daraja-payment-design, daraja-sandbox-setup)
+- [ ] 8. `check_integration.py` clean, then go live (daraja-payment-design, daraja-go-live)
 ```
 
 ## MCP tools

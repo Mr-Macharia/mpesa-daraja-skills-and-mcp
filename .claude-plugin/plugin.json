@@ -35,6 +35,7 @@
     "./skills/daraja-checkout",
     "./skills/daraja-credentials-security",
     "./skills/daraja-dynamic-qr",
+    "./skills/daraja-go-live",
     "./skills/daraja-paybill-collections",
     "./skills/daraja-payment-design",
     "./skills/daraja-payouts",

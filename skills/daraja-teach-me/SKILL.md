@@ -79,7 +79,7 @@ Suggested paths:
 
 ## When the learner wants to build for real
 
-Hand over to the recipe or API skill and say which: `daraja-checkout`, `daraja-payouts`, `daraja-paybill-collections`, `daraja-recurring-billing`, `daraja-agent-storefront`, or the per-API skills routed from `mpesa-daraja`. Point them at `daraja-payment-design` before they go live.
+Hand over to the recipe or API skill and say which: `daraja-checkout`, `daraja-payouts`, `daraja-paybill-collections`, `daraja-recurring-billing`, `daraja-agent-storefront`, or the per-API skills routed from `mpesa-daraja`. Point them at `daraja-payment-design` before they go live, and `daraja-go-live` to go live.
 
 ## Related skills
 

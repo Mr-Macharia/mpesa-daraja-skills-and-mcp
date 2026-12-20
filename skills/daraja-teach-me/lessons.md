@@ -153,4 +153,4 @@ Teach from `daraja-payment-design`; these lessons are the guided tour.
 - **D1 The state machine**: initiated → accepted → confirmed / failed / timed_out. Check: "Which signal is allowed to move a payment to confirmed?"
 - **D2 The ledger**: integer shillings, unique receipts, raw events, never edit money in place. Have them sketch the `payments` table. Check: "How do you record a refund?"
 - **D3 Reconciliation**: daily match against Safaricom's records into matched, orphan at Safaricom, orphan in ledger, mismatch. Check: "Money arrived with no order. Which bucket?"
-- **D4 Going live**: walk the go-live checklist; run `check_integration.py` on their code. Check: "What's the one real-money test before launch?"
+- **D4 Going live**: hand over to the `daraja-go-live` skill and walk its seven steps; run `check_integration.py` on their code. Check: "What's the one real-money test before launch?"
