@@ -94,7 +94,7 @@
         },
         {
           "name": "DARAJA_VERIFY_ABOVE",
-          "description": "Whole KES: STK success callbacks at or above this stay ACCEPTED until STK Query and the sent amount confirm them",
+          "description": "Whole KES: STK and C2B success callbacks at or above this stay ACCEPTED until STK Query (and the sent amount) or Transaction Status (same receipt and amount) confirms them",
           "isRequired": false,
           "isSecret": false
         },

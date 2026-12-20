@@ -250,7 +250,7 @@ export function wrapUntrusted<T>(value: T): T {
   return out as T;
 }
 
-/** DARAJA_VERIFY_ABOVE: whole KES at or above which STK successes are verified. Empty means off. */
+/** DARAJA_VERIFY_ABOVE: whole KES at or above which STK and C2B successes are verified. Empty means off. */
 export function parseVerifyAbove(text: string | number | undefined | null): number | undefined {
   const t = String(text ?? "").trim();
   if (!t) return undefined;
@@ -260,13 +260,14 @@ export function parseVerifyAbove(text: string | number | undefined | null): numb
   return Number(t);
 }
 
-function whole(value: unknown): number | undefined {
+/** A whole number from a Daraja amount (`"1500.00"`, 1500), or undefined. */
+export function whole(value: unknown): number | undefined {
   if (value === null || value === undefined || (typeof value === "string" && !value.trim())) return undefined;
   const n = Number(value);
   return Number.isInteger(n) ? n : undefined;
 }
 
-export type VerifyReason = "not_required" | "pending_verification" | "amount_mismatch" | "no_stored_amount" | "query_disagrees" | null;
+export type VerifyReason = "not_required" | "pending_verification" | "amount_mismatch" | "no_stored_amount" | "query_disagrees" | "query_failed" | "receipt_mismatch" | null;
 
 /**
  * Status for a successful STK callback under DARAJA_VERIFY_ABOVE. Below the threshold (or with it off)
@@ -283,4 +284,25 @@ export function stkVerdict(threshold: number | undefined | null, callbackAmount:
   if (amount === undefined || amount !== stored) return { status: "UNKNOWN", reason: "amount_mismatch" };
   if (queryCode == null) return { status: "ACCEPTED", reason: "pending_verification" };
   return String(queryCode) === "0" ? { status: "SUCCESS", reason: null } : { status: "UNKNOWN", reason: "query_disagrees" };
+}
+
+/** The Transaction Status answer c2bVerdict checks: the Result's code, TransactionStatus, ReceiptNo and Amount. */
+export interface StatusAnswer { result_code: unknown; transaction_status: unknown; receipt: unknown; amount: unknown }
+
+/**
+ * Status for a successful C2B callback under DARAJA_VERIFY_ABOVE. At or above the threshold, Transaction Status
+ * must show the receipt Completed with the same receipt and amount; until it answers the payment stays ACCEPTED.
+ * Same rules as mpesa_mcp/helpers.py, checked by shared/fixtures/verify.json.
+ */
+export function c2bVerdict(threshold: number | undefined | null, callbackAmount: unknown, callbackReceipt: unknown,
+  query?: StatusAnswer | null): { status: "SUCCESS" | "ACCEPTED" | "UNKNOWN"; reason: VerifyReason } {
+  const amount = whole(callbackAmount);
+  if (threshold == null || (amount !== undefined && amount < threshold)) return { status: "SUCCESS", reason: "not_required" };
+  if (amount === undefined) return { status: "UNKNOWN", reason: "amount_mismatch" };
+  if (query == null) return { status: "ACCEPTED", reason: "pending_verification" };
+  if (String(query.result_code) !== "0") return { status: "UNKNOWN", reason: "query_failed" };
+  if (query.transaction_status !== "Completed") return { status: "UNKNOWN", reason: "query_disagrees" };
+  if (String(query.receipt ?? "") !== String(callbackReceipt ?? "")) return { status: "UNKNOWN", reason: "receipt_mismatch" };
+  if (whole(query.amount) !== amount) return { status: "UNKNOWN", reason: "amount_mismatch" };
+  return { status: "SUCCESS", reason: null };
 }

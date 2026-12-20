@@ -12,7 +12,7 @@ import {
   type Approver, BudgetExceededError, budgets, type Guardrails, GuardrailError, guardMoney, guardPayout, periodStarts,
 } from "./guardrails.ts";
 import {
-  basicAuthHeader, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, parseVerifyAbove, stkPassword, stkVerdict,
+  basicAuthHeader, c2bVerdict, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, parseVerifyAbove, stkPassword, stkVerdict, whole,
   timestamp, validateAmount,
 } from "./helpers.ts";
 import { parseScenarios, SANDBOX_PASSKEY, simulatorFetch, World } from "./simulator.ts";
@@ -71,6 +71,8 @@ export interface DarajaOptions extends Partial<Guardrails> {
   /**
    * Whole KES (DARAJA_VERIFY_ABOVE): a successful STK callback at or above it stays ACCEPTED until STK Query
    * confirms it and its amount matches the amount sent; a mismatch becomes UNKNOWN with a `verification` block.
+   * A successful C2B callback at or above it stays ACCEPTED until getResult's Transaction Status query (answer fed
+   * to handleCallback) shows it Completed with the same receipt and amount; anything else becomes UNKNOWN.
    */
   verifyAbove?: number | string;
   store?: Store;
@@ -90,6 +92,27 @@ interface Verification { status: "pending" | "confirmed" | "mismatch"; reason: s
 function verification(verdict: ReturnType<typeof stkVerdict>, threshold: number, storedAmount: unknown, callbackAmount: unknown) {
   const status: Verification["status"] = verdict.status === "SUCCESS" ? "confirmed" : verdict.status === "ACCEPTED" ? "pending" : "mismatch";
   return { status, reason: verdict.reason, threshold, stored_amount: storedAmount ?? null, callback_amount: callbackAmount ?? null };
+}
+
+/** A bug, not an expected Daraja, network or configuration failure: rethrown, as Python lets anything outside
+ * EXPECTED_ERRORS through. fetch reports network failures as TypeError("fetch failed"). */
+function programmerError(err: unknown): boolean {
+  if (!(err instanceof Error)) return true;
+  if (err instanceof TypeError) return !/fetch failed/i.test(err.message);
+  return err instanceof ReferenceError || err instanceof RangeError || err instanceof SyntaxError;
+}
+
+/** Extra correlation ID for C2B rows held under verifyAbove. Status Results are indexed under the receipt too
+ * (Result.TransactionID), never under this, so it only ever holds C2B rows and verdicts. Same as Python. */
+const c2bAlias = (receipt: unknown) => `c2b:${String(receipt)}`;
+
+/** The `verification` block stored on a C2B result checked under verifyAbove. */
+function c2bVerification(verdict: ReturnType<typeof c2bVerdict>, threshold: number, parsed: Parsed,
+  queryIds: string[] = [], answer: { receipt?: unknown; amount?: unknown } = {}) {
+  const status = verdict.status === "SUCCESS" ? "confirmed" : verdict.status === "ACCEPTED" ? "pending" : "mismatch";
+  return { status, reason: verdict.reason, threshold, callback_amount: whole(parsed.amount) ?? null,
+    receipt: parsed.transaction_id ?? null, query_ids: queryIds, query_receipt: answer.receipt ?? null,
+    query_amount: whole(answer.amount) ?? null };
 }
 
 /** True when a stored result is an STK success still waiting for its STK Query check. */
@@ -482,8 +505,17 @@ export class Daraja {
       parsed.note = "Queue timeout: outcome unknown - run transactionStatus before any retry.";
     } else if (status === "SUCCESS" && parsed.kind === "stk" && this.verifyAbove !== undefined) {
       status = await this.verifyStk(parsed, this.verifyAbove);
+    } else if (status === "SUCCESS" && parsed.kind === "c2b" && this.verifyAbove !== undefined) {
+      // The raw TransAmount: the parser turns a missing amount into 0, which would skip the check.
+      const verdict = c2bVerdict(this.verifyAbove, payload.TransAmount, parsed.transaction_id);
+      if (verdict.reason !== "not_required") {
+        status = verdict.status;
+        parsed.verification = c2bVerification(verdict, this.verifyAbove, parsed);
+      }
     }
-    await this.store.addResult(correlationIds(parsed), status, parsed);
+    const ids = correlationIds(parsed);
+    if (parsed.kind === "c2b" && parsed.verification && parsed.transaction_id) ids.push(c2bAlias(parsed.transaction_id));
+    await this.store.addResult(ids, status, parsed);
     return { status, parsed, ack: { ResultCode: 0, ResultDesc: "Accepted" } };
   }
 
@@ -517,10 +549,81 @@ export class Daraja {
       }
       return this.recordOutcome(rec, false);
     }
+    const c2b = await this.store.latestResult([c2bAlias(id)]);
+    if (c2b) return this.c2bOutcome(id, c2b, refresh);
     const found = await this.store.latestResult([id]);
-    if (found) return this.outcome(undefined, found.parsed.kind, found.status as Reported /* results are never SENDING */, { id }, found.parsed, false, found.parsed);
+    if (found) {
+      const out = this.outcome(undefined, found.parsed.kind, found.status as Reported /* results are never SENDING */, { id }, found.parsed, false, found.parsed);
+      if (await this.unmatchedLargeResult(found.parsed)) {
+        out.status = "UNKNOWN";
+        out.message = "Not trusted (verifyAbove): a large Result for this receipt answers no request this client sent. " +
+          "Do not deliver; check the receipt in the M-Pesa portal.";
+      }
+      return out;
+    }
     return { status: "UNKNOWN", duplicate: false, ids: { id },
       message: "No request or callback with this ID in this store. If it was sent elsewhere, use stkQuery or transactionStatus." };
+  }
+
+  /** A Result at or above verifyAbove whose IDs match no request we sent: anyone who can post to the callback
+   * URL could have forged it, so a lookup by receipt must not report it as paid. A matched request with a stored
+   * amount must also agree with the Result's Amount. Same as Python. */
+  private async unmatchedLargeResult(parsed: Parsed): Promise<boolean> {
+    const amount = whole(((parsed.parameters ?? {}) as Record<string, unknown>).Amount);
+    if (this.verifyAbove === undefined || parsed.kind !== "result" || (amount !== undefined && amount < this.verifyAbove)) return false; // no Amount: must match a request
+    for (const i of [parsed.originator_conversation_id, parsed.conversation_id]) {
+      const rec = i ? await this.store.getRequest(String(i)) : undefined;
+      if (rec && (rec.amount == null || (amount !== undefined && whole(rec.amount) === amount))) return false;
+    }
+    return true;
+  }
+
+  /** A C2B payment held under verifyAbove, confirmed lazily by Transaction Status. Only a Result found by our
+   * own query's IDs counts: Results found by the receipt could be forged. */
+  private async c2bOutcome(id: string, found: { status: Status; parsed: Parsed }, refresh: boolean): Promise<Outcome> {
+    if (refresh && pendingVerification(found)) {
+      const parsed = found.parsed;
+      const ver = parsed.verification as Record<string, any>;
+      const ids = [id, c2bAlias(id)];
+      if (!ver.query_ids?.length) {
+        let q: Outcome | undefined;
+        try {
+          q = await this.transactionStatus({ transactionId: id });
+        } catch (err) {
+          if (programmerError(err)) throw err; // same boundary as Python's EXPECTED_ERRORS
+          console.warn(`C2B ${id}: Transaction Status not sent: ${(err as Error).message}`);
+        }
+        if (q?.status === "ACCEPTED" && Object.keys(q.ids).length) {
+          await this.store.addResult(ids, "ACCEPTED", { ...parsed, verification: { ...ver, query_ids: Object.values(q.ids) } });
+        } else if (q) console.warn(`C2B ${id}: Transaction Status not accepted (${q.status})`);
+      } else {
+        const answer = await this.store.latestResult(ver.query_ids);
+        if (answer) {
+          const params = (answer.parsed.parameters ?? {}) as Record<string, unknown>;
+          const query = { result_code: answer.status === "UNKNOWN" ? "timeout" : answer.parsed.result_code,
+            transaction_status: params.TransactionStatus, receipt: params.ReceiptNo, amount: params.Amount };
+          const verdict = c2bVerdict(ver.threshold, parsed.amount, id, query);
+          const final: Parsed = { ...parsed, verification: c2bVerification(verdict, ver.threshold, parsed, ver.query_ids, query) };
+          if (verdict.status === "UNKNOWN") {
+            console.warn(`C2B ${id} flagged (${verdict.reason}): callback amount ${parsed.amount}, status says ${query.receipt} ` +
+              `${query.amount}, phone ${maskPhone(parsed.msisdn as string | undefined)}`);
+            final.note = "Not trusted: Transaction Status did not confirm this payment. Do not deliver; check the receipt in the M-Pesa portal.";
+          }
+          await this.store.addResult(ids, verdict.status, final);
+        }
+      }
+      found = (await this.store.latestResult([c2bAlias(id)])) ?? found;
+    }
+    const out = this.outcome(undefined, "c2b", found.status as Reported, { id }, found.parsed, false, found.parsed);
+    const ver = (found.parsed.verification ?? {}) as Record<string, any>;
+    if (found.status === "ACCEPTED" && ver.status === "pending") {
+      out.message = "Large C2B payment (verifyAbove): Transaction Status is confirming it. NOT yet confirmed - do not deliver. " +
+        `Check again with getResult('${id}'). The query's answer must reach handleCallback (callbackBaseUrl).`;
+    } else if (found.status === "UNKNOWN" && ver.status === "mismatch") {
+      out.message = `Not trusted (${ver.reason}): Transaction Status did not confirm this C2B payment. Do not deliver; ` +
+        "check the receipt in the M-Pesa portal.";
+    }
+    return out;
   }
 
   /**

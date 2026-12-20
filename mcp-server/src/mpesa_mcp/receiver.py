@@ -123,11 +123,29 @@ def _verify_stk(store: Store, parsed: dict, threshold: int) -> str:
     return verdict["status"]
 
 
+def c2b_alias(receipt) -> str:
+    """Extra correlation ID for C2B rows held under DARAJA_VERIFY_ABOVE. Status Results are indexed under
+    the receipt too (Result.TransactionID), never under this, so it only ever holds C2B rows and verdicts."""
+    return f"c2b:{receipt}"
+
+
+def c2b_verification(verdict: dict, threshold: int, parsed: dict, query_ids: list | None = None,
+                     answer: dict | None = None) -> dict:
+    """The `verification` block stored on a C2B result checked under DARAJA_VERIFY_ABOVE."""
+    status = {SUCCESS: "confirmed", ACCEPTED: "pending"}.get(verdict["status"], "mismatch")
+    answer = answer or {}
+    return {"status": status, "reason": verdict["reason"], "threshold": threshold,
+            "callback_amount": helpers._whole(parsed.get("amount")), "receipt": parsed.get("transaction_id"),
+            "query_ids": list(query_ids or []), "query_receipt": answer.get("receipt"),
+            "query_amount": helpers._whole(answer.get("amount"))}
+
+
 def record_callback(store: Store, path: str, payload: dict, verify_above: int | None = None) -> dict:
     """Parse a callback and store it. Returns the parsed form.
 
     With verify_above (DARAJA_VERIFY_ABOVE), an STK success at or above it is stored ACCEPTED
-    until STK Query confirms it, or UNKNOWN when its amount differs from the request's.
+    until STK Query confirms it, or UNKNOWN when its amount differs from the request's. A C2B success
+    at or above it is stored ACCEPTED (also under c2b_alias) until Transaction Status confirms it.
     """
     try:
         parsed = helpers.parse_callback(payload)
@@ -140,8 +158,17 @@ def record_callback(store: Store, path: str, payload: dict, verify_above: int | 
         status = SUCCESS if parsed.get("success") else FAILED
         if status == SUCCESS and parsed.get("kind") == "stk" and verify_above is not None:
             status = _verify_stk(store, parsed, verify_above)
+        elif status == SUCCESS and parsed.get("kind") == "c2b" and verify_above is not None:
+            # The raw TransAmount: the parser turns a missing amount into 0, which would skip the check.
+            verdict = helpers.c2b_verdict(verify_above, payload.get("TransAmount"), parsed.get("transaction_id"))
+            if verdict["reason"] != "not_required":
+                status = verdict["status"]
+                parsed["verification"] = c2b_verification(verdict, verify_above, parsed)
     parsed["callback_path"] = path
-    store.add_result(helpers.correlation_ids(parsed), status, parsed)
+    ids = helpers.correlation_ids(parsed)
+    if parsed.get("kind") == "c2b" and parsed.get("verification") and parsed.get("transaction_id"):
+        ids.append(c2b_alias(parsed["transaction_id"]))
+    store.add_result(ids, status, parsed)
     try:
         forwarder = forward.from_env()
         if forwarder:

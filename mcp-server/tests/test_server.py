@@ -248,6 +248,140 @@ async def test_verify_push_and_wait_does_not_stop_on_pending(daraja):
     assert out.status == "SUCCESS" and out.receipt == "NLJ7RT61SV" and query.call_count >= 1
 
 
+# ------------------------------------------------- DARAJA_VERIFY_ABOVE: C2B
+
+C2B_STATUS_ACK = {"ConversationID": "AG_V", "OriginatorConversationID": "oc-v", "ResponseCode": "0"}
+
+
+def _c2b(amount="1500.00", receipt="RCP1"):
+    from mpesa_mcp.receiver import record_callback
+    return record_callback(server.state(), "/mpesa/c2b/confirmation", {
+        "TransactionType": "Pay Bill", "TransID": receipt, "TransAmount": amount, "BusinessShortCode": "600000",
+        "BillRefNumber": "inv", "MSISDN": "254712345678", "FirstName": "A"}, verify_above=1000)
+
+
+def _status_result(params, code=0, ocid="oc-v", conv="AG_V", path="/mpesa/status/result"):
+    from mpesa_mcp.receiver import record_callback
+    items = [{"Key": k, "Value": v} for k, v in params.items()]
+    record_callback(server.state(), path, {"Result": {
+        "ResultCode": code, "ResultDesc": "x", "OriginatorConversationID": ocid, "ConversationID": conv,
+        "TransactionID": "RCP1", "ResultParameters": {"ResultParameter": items}}}, verify_above=1000)
+
+
+OK_STATUS = {"ReceiptNo": "RCP1", "Amount": 1500, "TransactionStatus": "Completed"}
+
+
+async def test_c2b_below_threshold_or_off_is_trusted(daraja):
+    from mpesa_mcp.receiver import record_callback
+    _c2b("999.00")
+    assert server.state().latest_result(["RCP1"])[0] == "SUCCESS"
+    assert server.state().latest_result(["c2b:RCP1"]) is None
+    record_callback(server.state(), "/mpesa/c2b/confirmation", {"TransID": "RCP2", "TransAmount": "5000.00"})
+    assert server.state().latest_result(["RCP2"])[0] == "SUCCESS"
+
+
+async def test_c2b_without_amount_is_not_trusted(daraja):
+    from mpesa_mcp.receiver import record_callback
+    for receipt, extra in (("RCPA", {}), ("RCPB", {"TransAmount": ""})):
+        record_callback(server.state(), "/mpesa/c2b/confirmation", {"TransID": receipt, **extra}, verify_above=1000)
+        found = server.state().latest_result([f"c2b:{receipt}"])
+        assert found[0] == "UNKNOWN" and found[1]["verification"]["reason"] == "amount_mismatch"
+
+
+async def test_c2b_confirmed_by_our_status_query(daraja):
+    status = daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=C2B_STATUS_ACK)
+    parsed = _c2b()
+    assert parsed["verification"]["status"] == "pending"
+    assert server.state().latest_result(["c2b:RCP1"])[0] == "ACCEPTED"
+    out = await server.get_result("RCP1")
+    assert out.status == "ACCEPTED" and status.call_count == 1 and "do not deliver" in out.message
+    assert body(status)["TransactionID"] == "RCP1"
+    assert (await server.get_result("RCP1")).status == "ACCEPTED" and status.call_count == 1  # no second query
+    # A Result carrying the receipt but not our query's IDs is ignored (could be forged).
+    _status_result(OK_STATUS, ocid="forged", conv="forged")
+    assert (await server.get_result("RCP1")).status == "ACCEPTED"
+    _status_result(OK_STATUS)
+    out = await server.get_result("RCP1")
+    assert out.status == "SUCCESS" and status.call_count == 1
+    assert server.state().latest_result(["c2b:RCP1"])[1]["verification"]["status"] == "confirmed"
+
+
+@pytest.mark.parametrize("params,code,path,reason", [
+    ({**OK_STATUS, "TransactionStatus": "Reversed"}, 0, "/mpesa/status/result", "query_disagrees"),
+    ({**OK_STATUS, "ReceiptNo": "OTHER"}, 0, "/mpesa/status/result", "receipt_mismatch"),
+    ({**OK_STATUS, "Amount": 15}, 0, "/mpesa/status/result", "amount_mismatch"),
+    ({}, 0, "/mpesa/status/timeout", "query_failed"),
+    ({}, 25, "/mpesa/status/result", "query_failed"),
+])
+async def test_c2b_flagged_when_status_disagrees(daraja, caplog, params, code, path, reason):
+    daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=C2B_STATUS_ACK)
+    _c2b()
+    await server.get_result("RCP1")
+    _status_result(params, code=code, path=path)
+    out = await server.get_result("RCP1")
+    assert out.status == "UNKNOWN" and reason in out.message
+    assert server.state().latest_result(["c2b:RCP1"])[1]["verification"]["reason"] == reason
+    assert "flagged" in caplog.text and "254712345678" not in caplog.text
+
+
+async def test_unmatched_large_result_by_receipt_is_not_trusted(daraja, monkeypatch):
+    monkeypatch.setenv("DARAJA_VERIFY_ABOVE", "1000")
+    _status_result(OK_STATUS, ocid="forged", conv="forged")
+    out = await server.get_result("RCP1")
+    assert out.status == "UNKNOWN" and "Not trusted" in out.message
+    _status_result({**OK_STATUS, "Amount": 999}, ocid="small", conv="small")  # below threshold: as before
+    assert (await server.get_result("RCP1")).status == "SUCCESS"
+    # A large Result answering our own request is trusted.
+    daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=C2B_STATUS_ACK)
+    await server.transaction_status(transaction_id="RCP1")
+    _status_result(OK_STATUS)
+    assert (await server.get_result("RCP1")).status == "SUCCESS"
+
+
+async def test_large_result_must_match_stored_request_amount(daraja, monkeypatch):
+    monkeypatch.setenv("DARAJA_VERIFY_ABOVE", "50")
+    daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json={**C2B_STATUS_ACK})
+    await server.b2c_payment("254712345678", 100, "Refund", idempotency_key="pay-100")
+    ocid = server.state().get_request("pay-100").response["_ids"]["originator_conversation_id"]
+    _status_result({"Amount": 5000}, ocid=ocid)  # reuses our IDs, inflates the amount
+    assert (await server.get_result("RCP1")).status == "UNKNOWN"
+    _status_result({"Amount": 100}, ocid=ocid)  # genuine B2C Result looked up by receipt
+    assert (await server.get_result("RCP1")).status == "SUCCESS"
+
+
+async def test_large_result_without_amount_must_match_a_request(daraja, monkeypatch):
+    monkeypatch.setenv("DARAJA_VERIFY_ABOVE", "1000")
+    _status_result({"ReceiptNo": "RCP1", "TransactionStatus": "Completed"}, ocid="forged", conv="forged")
+    assert (await server.get_result("RCP1")).status == "UNKNOWN"
+    _status_result({"Amount": "abc"}, ocid="forged2", conv="forged2")
+    assert (await server.get_result("RCP1")).status == "UNKNOWN"
+    daraja.post("/mpesa/transactionstatus/v1/query").respond(200, json=C2B_STATUS_ACK)
+    await server.transaction_status(transaction_id="RCP1")  # a status request stores no amount
+    _status_result({"TransactionStatus": "Completed"})
+    assert (await server.get_result("RCP1")).status == "SUCCESS"
+
+
+async def test_c2b_status_send_bug_is_not_swallowed(daraja, monkeypatch):
+    async def broken(**_):
+        raise TypeError("bug")
+    monkeypatch.setattr(server, "transaction_status", broken)
+    _c2b()
+    with pytest.raises(TypeError):
+        await server.get_result("RCP1")
+
+
+async def test_c2b_failed_status_send_retries_next_read(daraja):
+    status = daraja.post("/mpesa/transactionstatus/v1/query")
+    status.side_effect = [httpx.Response(400, json={"errorCode": "400.002.02", "errorMessage": "bad"}),
+                          httpx.Response(200, json=C2B_STATUS_ACK)]
+    _c2b()
+    assert (await server.get_result("RCP1")).status == "ACCEPTED"
+    assert (await server.get_result("RCP1", refresh=False)).status == "ACCEPTED" and status.call_count == 1
+    await server.get_result("RCP1")
+    assert status.call_count == 2
+    assert server.state().latest_result(["c2b:RCP1"])[1]["verification"]["query_ids"]
+
+
 # ------------------------------------------------------------------ payouts
 
 

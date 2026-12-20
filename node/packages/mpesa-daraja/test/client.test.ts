@@ -598,3 +598,131 @@ test("verifyAbove: stkPushAndWait does not stop on a pending result", async () =
   assert.equal(out.status, "SUCCESS");
   assert.ok(f.of("/mpesa/stkpushquery/v1/query").length >= 1);
 });
+
+// ---------------------------------------------------------------- verifyAbove: C2B
+
+const C2B_STATUS_ACK = { ConversationID: "AG_V", OriginatorConversationID: "oc-v", ResponseCode: "0" };
+const c2bCb = (amount = "1500.00") => ({ TransactionType: "Pay Bill", TransID: "RCP1", TransAmount: amount, BusinessShortCode: "600000",
+  BillRefNumber: "inv", MSISDN: "254712345678", FirstName: "A" });
+const statusResult = (params: Record<string, unknown>, code = 0, ocid = "oc-v") => ({ Result: { ResultCode: code, ResultDesc: "x",
+  OriginatorConversationID: ocid, ConversationID: ocid === "oc-v" ? "AG_V" : ocid, TransactionID: "RCP1",
+  ResultParameters: { ResultParameter: Object.entries(params).map(([Key, Value]) => ({ Key, Value })) } } });
+const OK_STATUS = { ReceiptNo: "RCP1", Amount: 1500, TransactionStatus: "Completed" };
+
+test("verifyAbove C2B: below the threshold or off is trusted, no alias row", async () => {
+  const d = client(fake({}), { verifyAbove: 1000 });
+  assert.equal((await d.handleCallback(c2bCb("999.00"))).status, "SUCCESS");
+  assert.equal(await d.store.latestResult(["c2b:RCP1"]), undefined);
+  assert.equal((await client(fake({})).handleCallback(c2bCb())).status, "SUCCESS");
+});
+
+test("verifyAbove C2B: pending until our own Transaction Status query confirms", async () => {
+  const f = fake({ "/mpesa/transactionstatus/v1/query": () => [200, C2B_STATUS_ACK] });
+  const d = client(f, { verifyAbove: 1000 });
+  const { status, parsed } = await d.handleCallback(c2bCb());
+  assert.equal(status, "ACCEPTED");
+  assert.equal(parsed.verification.status, "pending");
+  let out = await d.getResult("RCP1");
+  assert.equal(out.status, "ACCEPTED");
+  assert.match(out.message, /do not deliver/);
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query")[0].body.TransactionID, "RCP1");
+  assert.equal((await d.getResult("RCP1")).status, "ACCEPTED");
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query").length, 1); // no second query
+  await d.handleCallback(statusResult(OK_STATUS, 0, "forged")); // carries the receipt, not our IDs
+  assert.equal((await d.getResult("RCP1")).status, "ACCEPTED");
+  await d.handleCallback(statusResult(OK_STATUS));
+  out = await d.getResult("RCP1");
+  assert.equal(out.status, "SUCCESS");
+  assert.equal((await d.store.latestResult(["c2b:RCP1"]))?.parsed.verification.status, "confirmed");
+});
+
+for (const [name, params, code, timeout, reason] of [
+  ["reversed", { ...OK_STATUS, TransactionStatus: "Reversed" }, 0, false, "query_disagrees"],
+  ["other receipt", { ...OK_STATUS, ReceiptNo: "OTHER" }, 0, false, "receipt_mismatch"],
+  ["other amount", { ...OK_STATUS, Amount: 15 }, 0, false, "amount_mismatch"],
+  ["queue timeout", {}, 0, true, "query_failed"],
+  ["query failed", {}, 25, false, "query_failed"],
+] as const) {
+  test(`verifyAbove C2B: ${name} is UNKNOWN and flagged`, async () => {
+    const warn = mock.method(console, "warn", () => {});
+    const d = client(fake({ "/mpesa/transactionstatus/v1/query": () => [200, C2B_STATUS_ACK] }), { verifyAbove: 1000 });
+    await d.handleCallback(c2bCb());
+    await d.getResult("RCP1");
+    await d.handleCallback(statusResult(params, code), { timeout });
+    const out = await d.getResult("RCP1");
+    warn.mock.restore();
+    assert.equal(out.status, "UNKNOWN");
+    assert.match(out.message, new RegExp(reason));
+    assert.equal((await d.store.latestResult(["c2b:RCP1"]))?.parsed.verification.reason, reason);
+    assert.ok(warn.mock.calls.some((c) => /flagged/.test(String(c.arguments[0])) && !/254712345678/.test(String(c.arguments[0]))));
+  });
+}
+
+test("verifyAbove C2B: a failed status send retries on the next read; refresh=false sends nothing", async () => {
+  const warn = mock.method(console, "warn", () => {});
+  const f = fake({ "/mpesa/transactionstatus/v1/query": [() => [400, { errorCode: "400.002.02", errorMessage: "bad" }], () => [200, C2B_STATUS_ACK]] });
+  const d = client(f, { verifyAbove: 1000 });
+  await d.handleCallback(c2bCb());
+  assert.equal((await d.getResult("RCP1")).status, "ACCEPTED");
+  assert.equal((await d.getResult("RCP1", false)).status, "ACCEPTED");
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query").length, 1);
+  await d.getResult("RCP1");
+  assert.equal(f.of("/mpesa/transactionstatus/v1/query").length, 2);
+  assert.ok((await d.store.latestResult(["c2b:RCP1"]))?.parsed.verification.query_ids.length);
+  warn.mock.restore();
+});
+
+test("verifyAbove: a large Result found only by receipt and matching no request is not trusted", async () => {
+  const f = fake({ "/mpesa/transactionstatus/v1/query": () => [200, C2B_STATUS_ACK] });
+  const d = client(f, { verifyAbove: 1000 });
+  await d.handleCallback(statusResult(OK_STATUS, 0, "forged"));
+  const out = await d.getResult("RCP1");
+  assert.equal(out.status, "UNKNOWN");
+  assert.match(out.message, /Not trusted/);
+  await d.handleCallback(statusResult({ ...OK_STATUS, Amount: 999 }, 0, "small"));
+  assert.equal((await d.getResult("RCP1")).status, "SUCCESS");
+  await d.transactionStatus({ transactionId: "RCP1" });
+  await d.handleCallback(statusResult(OK_STATUS));
+  assert.equal((await d.getResult("RCP1")).status, "SUCCESS");
+});
+
+test("verifyAbove: a large Result reusing our request IDs must match its stored amount", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, C2B_STATUS_ACK] });
+  const d = client(f, { verifyAbove: 50 });
+  await d.b2cPayment({ phone: "254712345678", amount: 100, remarks: "Refund", idempotencyKey: "pay-100" });
+  const ocid = (await d.store.getRequest("pay-100"))!.response._ids.originator_conversation_id;
+  await d.handleCallback(statusResult({ Amount: 5000 }, 0, ocid));
+  assert.equal((await d.getResult("RCP1")).status, "UNKNOWN");
+  await d.handleCallback(statusResult({ Amount: 100 }, 0, ocid));
+  assert.equal((await d.getResult("RCP1")).status, "SUCCESS");
+});
+
+test("verifyAbove C2B: a bug in the status send is rethrown; a network failure leaves it pending", async () => {
+  const warn = mock.method(console, "warn", () => {});
+  const f = fake({ "/mpesa/transactionstatus/v1/query": [() => [0, new TypeError("fetch failed")], () => [0, new RangeError("bug")]] });
+  const d = client(f, { verifyAbove: 1000 });
+  await d.handleCallback(c2bCb());
+  assert.equal((await d.getResult("RCP1")).status, "ACCEPTED");
+  await assert.rejects(d.getResult("RCP1"), RangeError);
+  warn.mock.restore();
+});
+
+test("verifyAbove: a Result with no Amount found by receipt must match one of our requests", async () => {
+  const d = client(fake({ "/mpesa/transactionstatus/v1/query": () => [200, C2B_STATUS_ACK] }), { verifyAbove: 1000 });
+  await d.handleCallback(statusResult({ ReceiptNo: "RCP1", TransactionStatus: "Completed" }, 0, "forged"));
+  assert.equal((await d.getResult("RCP1")).status, "UNKNOWN");
+  await d.handleCallback(statusResult({ Amount: "abc" }, 0, "forged2"));
+  assert.equal((await d.getResult("RCP1")).status, "UNKNOWN");
+  await d.transactionStatus({ transactionId: "RCP1" });
+  await d.handleCallback(statusResult({ TransactionStatus: "Completed" }));
+  assert.equal((await d.getResult("RCP1")).status, "SUCCESS");
+});
+
+test("verifyAbove C2B: a callback with no TransAmount is not trusted", async () => {
+  const d = client(fake({}), { verifyAbove: 1000 });
+  for (const [receipt, extra] of [["RCPA", {}], ["RCPB", { TransAmount: "" }]] as const) {
+    const { status, parsed } = await d.handleCallback({ TransID: receipt, ...extra });
+    assert.equal(status, "UNKNOWN");
+    assert.equal(parsed.verification.reason, "amount_mismatch");
+  }
+});

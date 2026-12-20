@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import {
   callbackSourceAllowed, parseCallbackIps, correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
-  parseVerifyAbove, stkPassword, stkVerdict, timestamp, validate, validateAmount, wrapUntrusted,
+  parseVerifyAbove, c2bVerdict, stkPassword, stkVerdict, timestamp, validate, validateAmount, wrapUntrusted,
 } from "../src/index.ts";
 import { MAGIC_PHONES, OUTCOMES, parseScenarios, SANDBOX_PASSKEY, STARTING_WALLET, World } from "../src/simulator.ts";
 
@@ -199,6 +199,9 @@ describe("verify above", () => {
   const data = load("verify.json");
   for (const c of data.cases) {
     test(c.name, () => assert.deepEqual(stkVerdict(c.threshold, c.callback_amount, c.stored_amount, c.query_code), { status: c.status, reason: c.reason }));
+  }
+  for (const c of data.c2b_cases) {
+    test(`c2b ${c.name}`, () => assert.deepEqual(c2bVerdict(c.threshold, c.callback_amount, c.callback_receipt, c.query), { status: c.status, reason: c.reason }));
   }
   for (const [text, want] of Object.entries(data.valid)) test(`valid '${text}'`, () => assert.equal(parseVerifyAbove(text), want ?? undefined));
   for (const bad of data.invalid) test(`invalid ${bad}`, () => assert.throws(() => parseVerifyAbove(bad), /DARAJA_VERIFY_ABOVE/));

@@ -92,6 +92,8 @@ Set `DARAJA_CALLBACK_IPS` to the IPs or CIDR ranges Safaricom posts callbacks fr
 
 Set `DARAJA_VERIFY_ABOVE` (whole KES) so a forged or altered callback can't mark a large STK payment paid. A successful STK callback at or above it stays `ACCEPTED` until STK Query confirms it and its amount equals the amount you sent; otherwise the request becomes `UNKNOWN` with a `verification` block saying why, and a warning is logged. The query runs when the result is read, so the callback is still acknowledged at once.
 
+C2B payments at or above the threshold are held the same way. The first `mpesa_get_result` for the receipt sends a Transaction Status query; once its answer reaches the receiver, the next read records `SUCCESS` only if M-Pesa reports the receipt `Completed` with the same receipt number and amount. A reversed payment, a different receipt or amount, or a failed query becomes `UNKNOWN` and is logged. Only an answer to the server's own query counts, matched by the IDs Daraja returned when it was sent.
+
 ## Checklist
 
 - [ ] `.env` is not committed and is readable only by you.

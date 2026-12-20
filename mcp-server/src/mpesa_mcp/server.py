@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import helpers, settings, validation
 from .client import Config, DarajaClient, DarajaError
-from .receiver import pending_verification, verification
+from .receiver import c2b_alias, c2b_verification, pending_verification, verification
 from .store import (
     ACCEPTED,
     BUDGET_KINDS,
@@ -638,13 +638,90 @@ async def get_result(id: str, refresh: bool = True) -> Outcome:
                 await _stk_query_once(checkout)  # stores the result if final
                 rec = st.get_request(id) or rec
         return _record_outcome(rec, duplicate=False)
+    c2b = st.latest_result([c2b_alias(id)])
+    if c2b:
+        return await _c2b_outcome(id, c2b, refresh)
     found = st.latest_result([id])
     if found:
         status, parsed = found
-        return _outcome(None, parsed.get("kind", "result"), status, {"id": id}, parsed, parsed=parsed)
+        out = _outcome(None, parsed.get("kind", "result"), status, {"id": id}, parsed, parsed=parsed)
+        if _unmatched_large_result(parsed):
+            out.status = UNKNOWN
+            out.message = ("Not trusted (DARAJA_VERIFY_ABOVE): a large Result for this receipt answers no request "
+                           "this server sent. Do not deliver; check the receipt in the M-Pesa portal.")
+        return out
     return Outcome(status=UNKNOWN, ids={"id": id},
                    message="No request or callback with this ID in this server's store. "
                            "If it was sent elsewhere, use mpesa_stk_query or mpesa_transaction_status.")
+
+
+def _unmatched_large_result(parsed: dict[str, Any]) -> bool:
+    """A Result at or above DARAJA_VERIFY_ABOVE that answers no request we sent, or whose Amount differs from
+    the amount that request stored: anyone who can post to the callback URL could have forged it, so a lookup
+    by receipt must not report it as paid."""
+    threshold = helpers.parse_verify_above(os.environ.get("DARAJA_VERIFY_ABOVE"))
+    amount = helpers._whole((parsed.get("parameters") or {}).get("Amount"))
+    if threshold is None or parsed.get("kind") != "result" or (amount is not None and amount < threshold):
+        return False  # a missing or unreadable Amount must still match one of our requests (fails closed)
+    ids = [parsed.get("originator_conversation_id"), parsed.get("conversation_id")]
+    for i in ids:
+        rec = state().get_request(str(i)) if i else None
+        if rec and (rec.amount is None or (amount is not None and helpers._whole(rec.amount) == amount)):
+            return False
+    return True
+
+
+async def _c2b_outcome(id: str, found: tuple[str, dict[str, Any]], refresh: bool) -> Outcome:
+    """A C2B payment held under DARAJA_VERIFY_ABOVE, confirmed lazily by Transaction Status.
+
+    Only a Result found by our own query's IDs counts: Results found by the receipt could be forged.
+    """
+    st = state()
+    if refresh and pending_verification(found):
+        parsed = found[1]
+        ver = parsed["verification"]
+        ids = [id, c2b_alias(id)]
+        if not ver.get("query_ids"):
+            try:
+                q = await transaction_status(transaction_id=id)
+            except EXPECTED_ERRORS as exc:
+                log.warning("C2B %s: Transaction Status not sent: %s", id, exc)
+                q = None
+            if q is not None and q.status == ACCEPTED and q.ids:
+                pending = {**ver, "query_ids": list(q.ids.values())}
+                st.add_result(ids, ACCEPTED, {**parsed, "verification": pending})
+            elif q is not None:
+                log.warning("C2B %s: Transaction Status not accepted (%s)", id, q.status)
+        else:
+            answer = st.latest_result(ver["query_ids"])
+            if answer:
+                a_status, a_parsed = answer
+                params = a_parsed.get("parameters") or {}
+                query = {"result_code": a_parsed.get("result_code") if a_status != UNKNOWN else "timeout",
+                         "transaction_status": params.get("TransactionStatus"),
+                         "receipt": params.get("ReceiptNo"), "amount": params.get("Amount")}
+                verdict = helpers.c2b_verdict(ver["threshold"], parsed.get("amount"), id, query)
+                block = c2b_verification(verdict, ver["threshold"], parsed, ver["query_ids"], query)
+                final = {**parsed, "verification": block}
+                if verdict["status"] == UNKNOWN:
+                    log.warning("C2B %s flagged (%s): callback amount %s, status says %s %s, phone %s",
+                                id, verdict["reason"], parsed.get("amount"), query["receipt"], query["amount"],
+                                helpers.mask_phone(parsed.get("msisdn")))
+                    final["note"] = ("Not trusted: Transaction Status did not confirm this payment. Do not deliver; "
+                                     "check the receipt in the M-Pesa portal.")
+                st.add_result(ids, verdict["status"], final)
+        found = st.latest_result([c2b_alias(id)]) or found
+    status, parsed = found
+    out = _outcome(None, "c2b", status, {"id": id}, parsed, parsed=parsed)
+    ver = parsed.get("verification") or {}
+    if status == ACCEPTED and ver.get("status") == "pending":
+        out.message = (f"Large C2B payment (DARAJA_VERIFY_ABOVE): Transaction Status is confirming it. NOT yet "
+                       f"confirmed - do not deliver. Check again with mpesa_get_result('{id}'). The query's answer "
+                       "needs the callback receiver (DARAJA_CALLBACK_BASE_URL).")
+    elif status == UNKNOWN and ver.get("status") == "mismatch":
+        out.message = (f"Not trusted ({ver.get('reason')}): Transaction Status did not confirm this C2B payment. "
+                       "Do not deliver; check the receipt in the M-Pesa portal.")
+    return out
 
 
 def parse_time(value: str | float | None, now: datetime | None = None) -> float | None:

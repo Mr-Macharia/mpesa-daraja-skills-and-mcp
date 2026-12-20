@@ -204,6 +204,12 @@ def test_stk_verdict(case):
     assert got == {"status": case["status"], "reason": case["reason"]}
 
 
+@named(load("verify.json")["c2b_cases"])
+def test_c2b_verdict(case):
+    got = helpers.c2b_verdict(case["threshold"], case["callback_amount"], case["callback_receipt"], case["query"])
+    assert got == {"status": case["status"], "reason": case["reason"]}
+
+
 @pytest.mark.parametrize("text", list(load("verify.json")["valid"]))
 def test_verify_above_valid(text):
     assert helpers.parse_verify_above(text) == load("verify.json")["valid"][text]

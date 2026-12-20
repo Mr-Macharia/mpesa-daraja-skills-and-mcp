@@ -233,7 +233,7 @@ CORRELATION_FIELDS = (
 
 
 def parse_verify_above(text: str | None) -> int | None:
-    """DARAJA_VERIFY_ABOVE: whole KES at or above which STK successes are verified. Empty means off."""
+    """DARAJA_VERIFY_ABOVE: whole KES at or above which STK and C2B successes are verified. Empty means off."""
     text = (text or "").strip()
     if not text:
         return None
@@ -271,6 +271,32 @@ def stk_verdict(threshold: int | None, callback_amount: Any, stored_amount: Any,
     if str(query_code) == "0":
         return {"status": "SUCCESS", "reason": None}
     return {"status": "UNKNOWN", "reason": "query_disagrees"}
+
+
+def c2b_verdict(threshold: int | None, callback_amount: Any, callback_receipt: Any,
+                query: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Status for a successful C2B callback under DARAJA_VERIFY_ABOVE: {"status", "reason"}.
+
+    At or above the threshold, Transaction Status (query: result_code, transaction_status, receipt,
+    amount) must show the receipt Completed with the same receipt and amount; until it answers,
+    the payment stays ACCEPTED.
+    """
+    amount = _whole(callback_amount)
+    if threshold is None or (amount is not None and amount < threshold):
+        return {"status": "SUCCESS", "reason": "not_required"}
+    if amount is None:
+        return {"status": "UNKNOWN", "reason": "amount_mismatch"}
+    if query is None:
+        return {"status": "ACCEPTED", "reason": "pending_verification"}
+    if str(query.get("result_code")) != "0":
+        return {"status": "UNKNOWN", "reason": "query_failed"}
+    if query.get("transaction_status") != "Completed":
+        return {"status": "UNKNOWN", "reason": "query_disagrees"}
+    if str(query.get("receipt") or "") != str(callback_receipt or ""):
+        return {"status": "UNKNOWN", "reason": "receipt_mismatch"}
+    if _whole(query.get("amount")) != amount:
+        return {"status": "UNKNOWN", "reason": "amount_mismatch"}
+    return {"status": "SUCCESS", "reason": None}
 
 
 def correlation_ids(parsed: dict[str, Any]) -> list[str]:

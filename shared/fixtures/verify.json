@@ -1,5 +1,5 @@
 {
-  "_doc": "DARAJA_VERIFY_ABOVE checks for successful STK callbacks. Each case: threshold (null = off), callback amount, stored request amount, STK Query ResultCode (null = not queried or still processing), and the expected status and reason. Successes at or above the threshold need a matching stored amount and a query code of \"0\". 'invalid' lists setting texts that must be refused; 'valid' maps texts to the parsed threshold.",
+  "_doc": "DARAJA_VERIFY_ABOVE checks for successful STK callbacks. Each case: threshold (null = off), callback amount, stored request amount, STK Query ResultCode (null = not queried or still processing), and the expected status and reason. Successes at or above the threshold need a matching stored amount and a query code of \"0\". 'c2b_cases' are C2B callbacks checked by Transaction Status: query is null (no Result yet) or the Result's code, TransactionStatus, ReceiptNo and Amount; it must be Completed with the callback's receipt and amount. 'invalid' lists setting texts that must be refused; 'valid' maps texts to the parsed threshold.",
   "cases": [
     {"name": "off", "threshold": null, "callback_amount": 5000, "stored_amount": null, "query_code": null, "status": "SUCCESS", "reason": "not_required"},
     {"name": "below threshold", "threshold": 1000, "callback_amount": 999, "stored_amount": 1, "query_code": null, "status": "SUCCESS", "reason": "not_required"},
@@ -12,6 +12,18 @@
     {"name": "no stored amount", "threshold": 1000, "callback_amount": 1500, "stored_amount": null, "query_code": null, "status": "UNKNOWN", "reason": "no_stored_amount"},
     {"name": "query confirms", "threshold": 1000, "callback_amount": 1500, "stored_amount": 1500, "query_code": "0", "status": "SUCCESS", "reason": null},
     {"name": "query disagrees", "threshold": 1000, "callback_amount": 1500, "stored_amount": 1500, "query_code": "1032", "status": "UNKNOWN", "reason": "query_disagrees"}
+  ],
+  "c2b_cases": [
+    {"name": "off", "threshold": null, "callback_amount": 5000, "callback_receipt": "RCP1", "query": null, "status": "SUCCESS", "reason": "not_required"},
+    {"name": "below threshold", "threshold": 1000, "callback_amount": "999.00", "callback_receipt": "RCP1", "query": null, "status": "SUCCESS", "reason": "not_required"},
+    {"name": "equal is checked, pending", "threshold": 1000, "callback_amount": "1000.00", "callback_receipt": "RCP1", "query": null, "status": "ACCEPTED", "reason": "pending_verification"},
+    {"name": "fractional callback amount", "threshold": 1000, "callback_amount": "1500.50", "callback_receipt": "RCP1", "query": null, "status": "UNKNOWN", "reason": "amount_mismatch"},
+    {"name": "missing callback amount", "threshold": 1000, "callback_amount": null, "callback_receipt": "RCP1", "query": null, "status": "UNKNOWN", "reason": "amount_mismatch"},
+    {"name": "query failed", "threshold": 1000, "callback_amount": "1500.00", "callback_receipt": "RCP1", "query": {"result_code": 25, "transaction_status": "Completed", "receipt": "RCP1", "amount": "1500.00"}, "status": "UNKNOWN", "reason": "query_failed"},
+    {"name": "reversed", "threshold": 1000, "callback_amount": "1500.00", "callback_receipt": "RCP1", "query": {"result_code": 0, "transaction_status": "Reversed", "receipt": "RCP1", "amount": "1500.00"}, "status": "UNKNOWN", "reason": "query_disagrees"},
+    {"name": "receipt mismatch", "threshold": 1000, "callback_amount": "1500.00", "callback_receipt": "RCP1", "query": {"result_code": 0, "transaction_status": "Completed", "receipt": "OTHER", "amount": "1500.00"}, "status": "UNKNOWN", "reason": "receipt_mismatch"},
+    {"name": "amount mismatch", "threshold": 1000, "callback_amount": "1500.00", "callback_receipt": "RCP1", "query": {"result_code": 0, "transaction_status": "Completed", "receipt": "RCP1", "amount": 15}, "status": "UNKNOWN", "reason": "amount_mismatch"},
+    {"name": "confirmed, string code and float amount", "threshold": 1000, "callback_amount": 1500.0, "callback_receipt": "RCP1", "query": {"result_code": "0", "transaction_status": "Completed", "receipt": "RCP1", "amount": 1500}, "status": "SUCCESS", "reason": null}
   ],
   "valid": {"": null, "  ": null, "1000": 1000, " 1 ": 1},
   "invalid": ["0", "-5", "1.5", "abc", "1e3"]
