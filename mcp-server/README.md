@@ -70,6 +70,18 @@ Then restart your agent and ask: *"Check my M-Pesa credentials, then send a KES 
 
 Tool annotations mark money-moving tools as `destructiveHint`, so MCP clients ask for approval.
 
+## Resources and prompts
+
+Clients that support MCP resources and prompts get these too. They read the local store only, never call Daraja, and stay available with `DARAJA_READ_ONLY=true`.
+
+| Resource | Same data as |
+|---|---|
+| `mpesa://codes/{code}` | `mpesa_explain_code` |
+| `mpesa://requests/{id}` | `mpesa_get_result` with `refresh=false` |
+| `mpesa://requests?status=…` | `mpesa_list_requests` (`status` optional) |
+
+Prompts: `reconcile-today` checks today's `UNKNOWN` and `ACCEPTED` requests one by one, and `diagnose-payment` (argument `ref`: a receipt or ID) explains a payment and gives the next step.
+
 ## Safety
 
 - Defaults to the **sandbox**.

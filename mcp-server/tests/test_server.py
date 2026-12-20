@@ -1158,3 +1158,38 @@ async def test_list_approvals_empty_and_read_only():
         server.list_approvals(since="last week")
     names = {t.name for t in await server.create_server(read_only=True).list_tools()}
     assert "mpesa_list_approvals" in names
+
+
+# ------------------------------------------------------- resources and prompts
+
+
+async def _read(srv, uri):
+    contents = list(await srv.read_resource(uri))
+    return json.loads(contents[0].content)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_resources_match_tools(read_only):
+    seed_paid_stk()
+    srv = server.create_server(read_only=read_only)
+    templates = {t.uri_template for t in await srv.list_resource_templates()}
+    assert templates == {"mpesa://codes/{code}", "mpesa://requests/{id}", "mpesa://requests{?status}"}
+    assert await _read(srv, "mpesa://codes/1032") == server.explain_code("1032")
+    want = (await server.get_result("k1", refresh=False)).model_dump(mode="json")
+    assert await _read(srv, "mpesa://requests/k1") == json.loads(json.dumps(helpers.wrap_untrusted(want)))
+    assert (await _read(srv, "mpesa://requests/nope"))["status"] == "UNKNOWN"
+    assert await _read(srv, "mpesa://requests?status=SUCCESS") == server.list_requests(status="SUCCESS")
+    assert (await _read(srv, "mpesa://requests"))["count"] == 1
+    assert (await _read(srv, "mpesa://requests?status=FAILED"))["count"] == 0
+    with pytest.raises(Exception, match="PAID"):
+        await srv.read_resource("mpesa://requests?status=PAID")
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_prompts(read_only):
+    srv = server.create_server(read_only=read_only)
+    assert {p.name for p in await srv.list_prompts()} == {"reconcile-today", "diagnose-payment"}
+    text = (await srv.get_prompt("reconcile-today")).messages[0].content.text
+    assert "UNKNOWN" in text and "never report it as paid" in text and "Never resend" in text
+    text = (await srv.get_prompt("diagnose-payment", {"ref": "QK1"})).messages[0].content.text
+    assert "mpesa://requests/QK1" in text and "next step" in text

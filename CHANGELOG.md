@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- MCP resources `mpesa://codes/{code}`, `mpesa://requests/{id}` and `mpesa://requests?status=…`, and prompts `reconcile-today` and `diagnose-payment`. All are read-only and stay available in read-only mode.
 - HTTP mode: `DARAJA_MCP_TOKENS` gives each client its own named token, scoped `read` (money and write tools hidden) or `pay`. Each payment record stores the client's name, shown in `mpesa history` (also CSV) and `mpesa_list_requests`. `DARAJA_MCP_TOKEN` keeps working as one client named `default`.
 
 ### Changed
