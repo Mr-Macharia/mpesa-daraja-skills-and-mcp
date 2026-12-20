@@ -1,6 +1,10 @@
 ---
 name: daraja-tax-remittance
 description: Remits taxes to the Kenya Revenue Authority (KRA) from a business shortcode through Safaricom Daraja's Tax Remittance API (CommandID PayTaxToKRA, PartyB 572572, AccountReference set to the KRA Payment Registration Number). Use when a system must pay KRA taxes such as VAT, PAYE or withholding tax via M-Pesa.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1"
 ---
 
 # Tax Remittance to KRA

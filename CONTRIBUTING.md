@@ -56,6 +56,7 @@ To try the server against the real sandbox, create a free app on the [Daraja por
 | Skill instructions | `skills/<name>/SKILL.md` | Keep it under 500 lines, with valid YAML frontmatter |
 | The README banner or a docs diagram | `docs/diagrams/build.py` (the SVGs are generated) | `python docs/diagrams/build.py` |
 | Eval scenarios | `evals/skill_evals.json` | `pytest mcp-server` checks the file's shape |
+| Skill-selection evals | `evals/selection/<case>/` (`prompt.md` + `tool_used` graders) | `claude plugin eval . --eval-dir evals/selection --ablation none`; the `skill-evals` workflow runs them on `main` when `ANTHROPIC_API_KEY` is set |
 
 Files under `skills/*/scripts/` start with a `GENERATED` header naming their source. CI fails if they drift from it (`sync_skills.py --check`).
 
@@ -188,7 +189,7 @@ A maintainer ([CODEOWNERS](.github/CODEOWNERS)) aims to give a first review with
 ## Releasing (maintainers)
 
 1. Move the **Unreleased** changelog entries under a new version heading.
-2. Bump `version` in `mcp-server/pyproject.toml`, both fields in `mcp-server/server.json`, and the version in `.claude-plugin/marketplace.json` (twice) and `.claude-plugin/plugin.json`. A test checks they all match.
+2. Bump `version` in `mcp-server/pyproject.toml`, both fields in `mcp-server/server.json`, and the version in `.claude-plugin/marketplace.json` (twice) and `.claude-plugin/plugin.json`, and `metadata.kit-version` in every `skills/*/SKILL.md`. Tests check they all match.
 3. Merge, then tag the merge commit on `main`: `git tag v<version> && git push origin v<version>`. The `release` workflow tests, then publishes to PyPI and the MCP Registry.
 4. Create the GitHub release for the tag, with the changelog entries as notes.
 

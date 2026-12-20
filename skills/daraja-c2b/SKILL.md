@@ -1,6 +1,10 @@
 ---
 name: daraja-c2b
 description: Implements Safaricom Daraja C2B (Customer-to-Business) for Paybill and Till numbers. Covers registering Validation and Confirmation URLs, accepting or rejecting payments with C2B00011-C2B00016 codes, recording confirmations idempotently, simulating in sandbox, and recovering missed payments with the Pull Transactions API. Use when customers pay from the M-Pesa menu or app and the system must record or validate those payments.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1; C2B v2"
 ---
 
 # C2B: Customer to Business

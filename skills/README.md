@@ -46,7 +46,7 @@ The structure follows [Anthropic's skill-authoring best practices](https://platf
 | **Consistent terminology and naming** | Inconsistent terms confuse selection and parsing | A `daraja-<product>` naming scheme. Always "CallBackURL/ResultURL", "initiator", "SecurityCredential" |
 | **No time-sensitive facts** | Facts like these go stale | Sandbox values are described as "read from the portal" rather than hardcoded passkeys |
 | **Unambiguous MCP tool names** | Avoids "tool not found" errors when several servers are connected | Every tool carries a service prefix (`mpesa_stk_push`). That is unique across servers and reads the same in every client, where Claude-only `server:tool` syntax would not |
-| **Evaluations first** | Evals are the source of truth for whether a skill helps | [`../evals/skill_evals.json`](../evals/skill_evals.json) holds 10 scenario/rubric pairs; [`../mcp-server/tests/test_skills.py`](../mcp-server/tests/test_skills.py) lints every skill against the spec and tests every script |
+| **Evaluations first** | Evals are the source of truth for whether a skill helps | [`../evals/skill_evals.json`](../evals/skill_evals.json) holds scenario/rubric pairs; [`../evals/selection/`](../evals/selection/) checks the right skill loads for overlapping pairs; [`../mcp-server/tests/test_skills.py`](../mcp-server/tests/test_skills.py) lints every skill against the spec and tests every script |
 
 ## Sources
 

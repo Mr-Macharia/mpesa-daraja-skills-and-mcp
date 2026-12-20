@@ -1,6 +1,10 @@
 ---
 name: daraja-paybill-collections
 description: End-to-end recipe for collecting payments that customers start themselves on a Paybill or Till (C2B), and matching them to accounts. Covers registering confirmation and validation URLs, account-number matching, orphan payments, Pull Transactions for missed callbacks, and the daily reconciliation report. Use when customers pay via the M-Pesa menu to a Paybill/Till and the business needs those payments matched to invoices, tenants, students or customer accounts.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1; C2B v2; B2C v3"
 ---
 
 # Recipe: Paybill collections and reconciliation

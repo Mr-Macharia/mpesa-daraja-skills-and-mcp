@@ -1,6 +1,10 @@
 ---
 name: daraja-checkout
 description: End-to-end recipe for adding M-Pesa checkout to an existing web or mobile app with STK Push. Works out the stack, shortcode type and callback setup from the codebase and configuration, asks at most three questions, then builds the order-to-paid flow with a payments table, a callback route, a missing-callback query job and failure tests. Use when someone wants customers to pay for an order, cart, booking or invoice with M-Pesa in their app.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1; C2B v2; B2C v3"
 ---
 
 # Recipe: online checkout

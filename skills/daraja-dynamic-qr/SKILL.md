@@ -1,6 +1,10 @@
 ---
 name: daraja-dynamic-qr
 description: Generates M-Pesa Dynamic QR codes with Safaricom Daraja for Buy Goods, Paybill, agent withdrawal, send money or send-to-business, with a preset amount and reference, and renders the returned base64 PNG. Use when building in-store, invoice, receipt or point-of-sale flows where customers scan with the M-Pesa or My Safaricom app to pay.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1"
 ---
 
 # Dynamic QR

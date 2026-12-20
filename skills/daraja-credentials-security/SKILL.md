@@ -1,6 +1,10 @@
 ---
 name: daraja-credentials-security
 description: Manages Safaricom Daraja secrets safely (Consumer Key and Secret, M-Pesa Express passkey, initiator password, SecurityCredential) and generates the SecurityCredential by RSA-encrypting the initiator password with Safaricom's sandbox or production certificate. Covers .env files versus secret managers, fail-fast config, log masking, rotation and leak response. Use when wiring M-Pesa configuration, generating a SecurityCredential, or handling 2001, 18 or 8006 initiator errors.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1; C2B v2; B2C v3"
 ---
 
 # Daraja credentials and security

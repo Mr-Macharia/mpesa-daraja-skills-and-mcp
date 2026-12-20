@@ -1,6 +1,10 @@
 ---
 name: daraja-auth
 description: Generates, caches and refreshes Safaricom Daraja OAuth 2.0 access tokens from the Consumer Key and Secret (client-credentials grant with HTTP Basic auth), including single-flight refresh, 401 retry and multi-instance caching. Use when writing the token helper for any M-Pesa API, or when debugging 400.008.xx, 401 or 404.001.03 "Invalid Access Token" errors.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1"
 ---
 
 # Daraja Authentication

@@ -1,6 +1,10 @@
 ---
 name: daraja-account-ops
 description: Uses Safaricom Daraja's Transaction Status, Transaction Reversal and Account Balance APIs, whose results arrive asynchronously on a ResultURL, and builds reconciliation jobs on top of them. Use when resolving unknown or timed-out M-Pesa transactions, reversing a mistaken C2B payment, checking shortcode balances, or designing nightly reconciliation.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1"
 ---
 
 # Transaction Status, Reversal and Account Balance

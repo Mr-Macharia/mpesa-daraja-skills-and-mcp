@@ -1,6 +1,10 @@
 ---
 name: daraja-stk-push
 description: Implements Safaricom M-Pesa Express (Lipa na M-Pesa Online / STK Push) and STK Push Query. Covers building the Password and EAT Timestamp, sending the PIN prompt to a customer's phone, handling the stkCallback, polling status, and acting on ResultCodes such as 1032, 1037 and 2001. Use for checkout or "pay now" flows where the business starts a payment the customer approves with their M-Pesa PIN.
+license: MIT
+metadata:
+  kit-version: "0.1.6"
+  daraja-api: "v1"
 ---
 
 # M-Pesa Express (STK Push)

@@ -8,3 +8,4 @@ __pycache__/
 
 # Private ideas backlogs (agent kit and website), kept out of the repo
 docs/ideas/
+evals/selection/results/
