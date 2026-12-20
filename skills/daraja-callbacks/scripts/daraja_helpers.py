@@ -417,3 +417,55 @@ def wrap_untrusted(value: Any) -> Any:
     if untrusted:
         out["untrusted"] = {"_note": UNTRUSTED_NOTE, **untrusted}
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Reconciling Pull Transactions with stored results
+# --------------------------------------------------------------------------- #
+
+
+def pull_rows(response: Any) -> list[Any]:
+    """Flatten a Pull Transactions `Response` (a list of row lists) into rows."""
+    rows: list[Any] = []
+    for page in response if isinstance(response, list) else []:
+        rows.extend(page if isinstance(page, list) else [page])
+    return rows
+
+
+def reconcile(rows: list[Any], records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Match Pull rows to stored results by receipt. Reports only; changes nothing.
+
+    records: the latest stored result per receipt, {receipt, status, amount}.
+    missing: in Pull, no SUCCESS record. unconfirmed: SUCCESS record, not in Pull.
+    amount_mismatch: both, whole-shilling amounts differ. skipped: unusable or conflicting rows.
+    """
+    pulled: dict[str, dict[str, Any]] = {}
+    skipped: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        receipt = row.get("transactionId") if isinstance(row, dict) else None
+        amount = _whole(row.get("amount")) if isinstance(row, dict) else None
+        # A skipped row reports where it was and why, never its fields: no phone or customer text leaks.
+        if not receipt or not isinstance(receipt, str):
+            skipped.append({"index": index, "receipt": None, "reason": "no transactionId"})
+        elif amount is None:
+            skipped.append({"index": index, "receipt": receipt, "reason": "amount is not a whole number of shillings"})
+        elif receipt in pulled:
+            if pulled[receipt]["amount"] != amount:
+                skipped.append({"index": index, "receipt": receipt, "reason": "receipt repeated with a different amount"})
+        else:
+            pulled[receipt] = {"receipt": receipt, "amount": amount, "time": row.get("trxDate"),
+                               "phone": row.get("msisdn"), "bill_ref": row.get("billreference")}
+    success = {r["receipt"]: r for r in records if r.get("status") == "SUCCESS"}
+    check = "mpesa check {}".format
+    missing, mismatch = [], []
+    for receipt, p in pulled.items():
+        rec = success.get(receipt)
+        if rec is None:
+            missing.append({**p, "check": check(receipt)})
+        elif _whole(rec.get("amount")) != p["amount"]:
+            mismatch.append({"receipt": receipt, "pull_amount": p["amount"],
+                             "recorded_amount": _whole(rec.get("amount")), "check": check(receipt)})
+    unconfirmed = [{"receipt": r, "amount": _whole(rec.get("amount")), "check": check(r)}
+                   for r, rec in success.items() if r not in pulled]
+    return {"pulled": len(pulled), "recorded": len(records), "missing": missing,
+            "unconfirmed": unconfirmed, "amount_mismatch": mismatch, "skipped": skipped}

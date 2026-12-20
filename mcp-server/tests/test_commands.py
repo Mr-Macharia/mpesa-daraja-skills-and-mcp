@@ -2,6 +2,7 @@ import json
 import logging
 from pathlib import Path
 
+import httpx
 import pytest
 import respx
 from test_server import SANDBOX, STK_ACK, make_client, stk_callback
@@ -381,3 +382,28 @@ def test_history_approvals():
     csv_out = run("history", "--approvals", "--csv").output
     assert csv_out.startswith("id,created_at,key,client,decision,summary") and "'=SUM(A1)" in csv_out
     assert run("history", "--approvals", "--status", "FAILED").exit_code == 1
+
+
+def test_reconcile_table_json_csv(isolated):
+    route = isolated.post("/pulltransactions/v1/query")
+    route.mock(side_effect=lambda req: httpx.Response(200, json={"ResponseCode": "1000", "Response": [[]]}))
+    res = run("reconcile", "--since", "today")
+    assert res.exit_code == 0 and "No mismatches." in res.output and "Nothing was changed" in res.output
+    page = [[{"transactionId": "RKA1", "amount": "100.00", "msisdn": 254708374149}]]
+    server.state().add_result(["x"], "SUCCESS", {"kind": "c2b", "transaction_id": "RKA9", "amount": 7})
+
+    def pages(req):
+        first = json.loads(req.content)["OffSetValue"] == "0"
+        return httpx.Response(200, json={"ResponseCode": "1000", "Response": page if first else [[]]})
+    route.mock(side_effect=pages)
+    res = run("reconcile", "--since", "today")
+    assert res.exit_code == 0 and "RKA1" in res.output and "RKA9" in res.output and "unconfirmed" in res.output
+    out = json.loads(run("reconcile", "--since", "today", "--json").output)
+    assert out["missing"][0]["phone"] == "2547****4149"
+    assert json.loads(run("reconcile", "--since", "today", "--json", "--full").output)["missing"][0]["phone"] == 254708374149
+    lines = run("reconcile", "--since", "today", "--csv").output.splitlines()
+    assert lines[0] == "list,receipt,pull_amount,recorded_amount,time,check"
+    assert lines[1].startswith("missing,RKA1,100") and lines[2] == "unconfirmed,RKA9,,7,,mpesa check RKA9"
+    assert run("reconcile", "--since", "today", "--json", "--csv").exit_code != 0
+    assert run("reconcile").exit_code != 0
+    assert run("reconcile", "--since", "nope").exit_code != 0

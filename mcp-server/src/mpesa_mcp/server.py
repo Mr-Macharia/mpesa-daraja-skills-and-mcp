@@ -20,6 +20,7 @@ import functools
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -1119,6 +1120,56 @@ async def pull_transactions(start: str, end: str, offset: int = 0, shortcode: st
         "EndDate": end,
         "OffSetValue": str(offset),
     })
+
+
+MAX_PULL_PAGES = 1000
+
+
+async def reconcile_pull(since: str | float, until: str | float | None = None, shortcode: str | None = None,
+                         full: bool = False) -> dict[str, Any]:
+    """Pull every page of C2B transactions for [since, until) and match them to stored results.
+
+    Read-only: reports three mismatch lists and never changes a record.
+    """
+    start = parse_time(since)
+    if start is None:
+        raise ValueError("since is required, e.g. today, 7d or YYYY-MM-DD")
+    stop = parse_time(until)  # None: records up to now, with no cut-off in the same instant
+    end = time.time() if stop is None else stop
+    if end <= start:
+        raise ValueError("until must be after since")
+    fmt = lambda t: datetime.fromtimestamp(t, helpers.EAT).strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
+    c = client()
+    code = shortcode or c.config.shortcode
+    rows: list[Any] = []
+    for _ in range(MAX_PULL_PAGES):
+        reply = await _post(c, "/pulltransactions/v1/query", {
+            "ShortCode": code, "StartDate": fmt(start), "EndDate": fmt(math.ceil(end)),  # Pull takes whole seconds
+            "OffSetValue": str(len(rows))})
+        page = helpers.pull_rows(reply.get("Response") if isinstance(reply, dict) else None)
+        if not page:
+            break
+        rows += page
+    else:
+        raise RuntimeError(f"Pull Transactions returned more than {MAX_PULL_PAGES} pages; use a shorter range")
+    out = helpers.reconcile(rows, state().receipts(start, stop))
+    if not full:
+        for row in out["missing"]:
+            row["phone"] = helpers.mask_phone(row["phone"])
+    # bill_ref is customer-typed: wrapped here so the CLI and the tool both get it as data.
+    return helpers.wrap_untrusted({"since": fmt(start), "until": fmt(math.ceil(end)), "shortcode": code, **out})
+
+
+@tool(QUERY, "c2b")
+async def reconcile(since: str, until: str | None = None, shortcode: str | None = None) -> dict[str, Any]:
+    """Reconcile C2B payments: Pull Transactions for [since, until) matched by receipt to stored callbacks.
+
+    since/until: today, 7d, YYYY-MM-DD, an ISO date-time or Unix seconds (EAT; until defaults to now).
+    Lists: missing (in Pull, not recorded as SUCCESS), unconfirmed (recorded SUCCESS, not in Pull),
+    amount_mismatch, skipped (unusable Pull rows). Read-only: never changes or resends anything;
+    run `mpesa check <receipt>` (Transaction Status) for each mismatch. Production or simulator only.
+    """
+    return await reconcile_pull(since, until, shortcode)
 
 
 # --------------------------------------------------------------------------- #

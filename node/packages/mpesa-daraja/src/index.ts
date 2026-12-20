@@ -9,8 +9,9 @@ export type { Approver, Budgets, Guardrails, Period } from "./guardrails.ts";
 export {
   basicAuthHeader, c2bVerdict, correlationIds, maskPhone, normalizePhone, parseAccountBalance, parseCallback, parseVerifyAbove, securityCredential, stkPassword, stkVerdict,
   timestamp, UNTRUSTED_NOTE, validateAmount, wrapUntrusted,
+  pullRows, reconcile,
 } from "./helpers.ts";
-export type { Parsed } from "./helpers.ts";
+export type { Parsed, ReconcileRecord } from "./helpers.ts";
 export { checkFilter, DECISIONS, ledgerRows, MemoryStore, OPEN_STATUSES } from "./store.ts";
 export type { ApprovalDecision, ApprovalFilter, ApprovalRecord, LedgerRow, RequestFilter, RequestRecord, ReserveOptions, Status, Store } from "./store.ts";
 export { INSTRUCTIONS, mpesaTools } from "./tools.ts";

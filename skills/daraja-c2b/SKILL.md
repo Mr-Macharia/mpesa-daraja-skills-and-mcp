@@ -90,7 +90,8 @@ Callbacks get lost. The Pull API lets you fetch transactions for a time window. 
 - Page through results by increasing `OffSetValue`.
 - Errors: `400.001` invalid shortcode, `401.001` bad token, `500` no transactions in the window.
 - Run Pull on a schedule and upsert by `TransID`. Daraja's 5-attempt retries plus Pull give near-complete coverage.
+- To compare without changing anything, `mpesa reconcile --since today` pages Pull for the window and matches receipts to stored callbacks. It lists three mismatches: in Pull but not recorded, recorded `SUCCESS` but not in Pull, and different amounts. Add `--json` or `--csv` for scripts. Check each one with `mpesa check <receipt>` before you change any record.
 
 ## MCP
 
-`mpesa_c2b_register_urls`, `mpesa_c2b_simulate` (sandbox only), `mpesa_pull_transactions`, and `mpesa_parse_callback` (for confirmation payloads).
+`mpesa_c2b_register_urls`, `mpesa_c2b_simulate` (sandbox only), `mpesa_pull_transactions`, `mpesa_reconcile` (read-only), and `mpesa_parse_callback` (for confirmation payloads).

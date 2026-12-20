@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import {
   callbackSourceAllowed, parseCallbackIps, correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
-  parseVerifyAbove, c2bVerdict, stkPassword, stkVerdict, timestamp, validate, validateAmount, wrapUntrusted,
+  parseVerifyAbove, c2bVerdict, pullRows, reconcile, stkPassword, stkVerdict, timestamp, validate, validateAmount, wrapUntrusted,
 } from "../src/index.ts";
 import { MAGIC_PHONES, OUTCOMES, parseScenarios, SANDBOX_PASSKEY, STARTING_WALLET, World } from "../src/simulator.ts";
 
@@ -208,4 +208,18 @@ describe("verify above", () => {
   }
   for (const [text, want] of Object.entries(data.valid)) test(`valid '${text}'`, () => assert.equal(parseVerifyAbove(text), want ?? undefined));
   for (const bad of data.invalid) test(`invalid ${bad}`, () => assert.throws(() => parseVerifyAbove(bad), /DARAJA_VERIFY_ABOVE/));
+});
+
+describe("reconcile", () => {
+  for (const c of load("reconcile.json").cases) {
+    test(c.name, () => {
+      const out = reconcile(c.pull_pages.flatMap((p: unknown) => pullRows(p)), c.records);
+      const e = c.expected;
+      assert.equal(out.pulled, e.pulled);
+      assert.equal(out.recorded, e.recorded);
+      for (const k of ["missing", "unconfirmed", "amount_mismatch"] as const) assert.deepEqual(out[k].map((r) => r.receipt), e[k], k);
+      assert.equal(out.skipped.length, e.skipped);
+      for (const r of out.skipped) assert.deepEqual(Object.keys(r).sort(), ["index", "reason", "receipt"]);
+    });
+  }
 });

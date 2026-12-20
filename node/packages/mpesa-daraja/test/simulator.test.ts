@@ -132,3 +132,27 @@ test("a __proto__ party is an ordinary account, never Object.prototype", async (
   assert.equal(Object.hasOwn(Object.prototype, "balance"), false);
   assert.equal(d.world!.shortcodes["__proto__"].balance, STARTING_FLOAT + 100);
 });
+
+test("reconcile reports all three mismatches against the simulator and changes nothing", async () => {
+  const d = sim();
+  const since = Date.now() / 1000 - 60;
+  const stk = await d.stkPushAndWait({ phone: PHONE, amount: 100, accountReference: "o-1", timeoutS: 10 });
+  await d.c2bSimulate({ amount: 70, phone: PHONE, billRef: "INV-1" });
+  await d.c2bSimulate({ amount: 30, phone: PHONE, billRef: "INV-2" });
+  const pulled = (await d.pullTransactions({ start: "2000-01-01 00:00:00", end: "2100-01-01 00:00:00" })).Response[0];
+  await d.store.addResult(["c2b-x"], "SUCCESS", { kind: "c2b", transaction_id: pulled[1].transactionId, amount: 31 });
+  const before = JSON.stringify(await d.store.receipts!());
+  const out = await d.reconcile({ since });
+  assert.equal(out.pulled, 2);
+  assert.deepEqual(out.missing.map((r) => r.receipt), [pulled[0].transactionId]);
+  assert.equal(out.missing[0].phone, "2547****5678");
+  assert.deepEqual(out.amount_mismatch.map((r) => r.receipt), [pulled[1].transactionId]);
+  assert.deepEqual(out.unconfirmed.map((r) => r.receipt), [stk.receipt]);
+  assert.equal(JSON.stringify(await d.store.receipts!()), before);
+  await assert.rejects(d.reconcile({ since, until: since - 1 }), /until must be after since/);
+});
+
+test("reconcile is kept in read-only tool lists", async () => {
+  const { mpesaTools } = await import("../src/index.ts");
+  assert.ok(mpesaTools(sim(), { readOnly: true }).some((t) => t.name === "reconcile"));
+});

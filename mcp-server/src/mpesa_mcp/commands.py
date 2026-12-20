@@ -869,6 +869,56 @@ def spend(
                       f"KES {b['remaining']:,} left.")
 
 
+RECONCILE_CSV = ("list", "receipt", "pull_amount", "recorded_amount", "time", "check")
+
+
+@app.command(rich_help_panel="Look up")
+def reconcile(
+    since: Annotated[str, typer.Option(help="Start: today, 7d or a date (YYYY-MM-DD), EAT.")],
+    until: Annotated[str | None, typer.Option(help="End (exclusive), same formats. Default: now.")] = None,
+    shortcode: Annotated[str | None, typer.Option(help="Shortcode to pull. Default: DARAJA_SHORTCODE.")] = None,
+    full: Annotated[bool, typer.Option("--full", help="Show phone numbers in full.")] = False,
+    as_csv: Annotated[bool, typer.Option("--csv", help="CSV on stdout.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Match Pull Transactions to recorded C2B and STK payments. Reports only; never changes a record."""
+    import csv
+
+    from . import server
+
+    if as_csv and as_json:
+        _fail("Choose one of --json and --csv.")
+    out = _run_tool(server.reconcile_pull(since, until, shortcode, full=full), as_json)
+    rows = ([("missing", r["receipt"], r["amount"], None, r.get("time"), r["check"]) for r in out["missing"]]
+            + [("unconfirmed", r["receipt"], None, r["amount"], None, r["check"]) for r in out["unconfirmed"]]
+            + [("amount_mismatch", r["receipt"], r["pull_amount"], r["recorded_amount"], None, r["check"])
+               for r in out["amount_mismatch"]])
+    if as_json:
+        _print_json(out)
+        return
+    if as_csv:
+        w = csv.writer(sys.stdout)
+        w.writerow(RECONCILE_CSV)
+        for row in rows:
+            w.writerow([_csv_cell(v) for v in row])
+        return
+    console.print(f"Shortcode {escape(str(out['shortcode']))}, {out['since']} to {out['until']} EAT: "
+                  f"{out['pulled']} in Pull, {out['recorded']} recorded.")
+    if not rows:
+        console.print("No mismatches.")
+    else:
+        table = Table(header_style="bold")
+        for col in ("mismatch", "receipt", "Pull (KES)", "recorded (KES)", "time", "next step"):
+            table.add_column(col)
+        for row in rows:
+            table.add_row(*(escape("" if v is None else str(v)) for v in row))
+        console.print(table)
+    if out["skipped"]:
+        console.print(f"[yellow]{len(out['skipped'])} Pull row(s) skipped[/] (no receipt, a part-shilling "
+                      "amount, or a receipt repeated with a different amount); see --json for their positions.")
+    console.print("[dim]Nothing was changed.[/]")
+
+
 @app.command(rich_help_panel="Look up")
 def balance(wait: WaitOpt = False, timeout: TimeoutOpt = 90, as_json: JsonOpt = False) -> None:
     """Ask for your shortcode balances (they arrive by callback: use --wait, or read them with `mpesa result`)."""

@@ -65,7 +65,7 @@ every 5 min:
   for txn in PENDING older than 3 min:
       STK            → stk query (sync answer)
       B2C/B2B/tax    → transaction_status(original_conversation_id)   (async answer)
-      C2B gaps       → pull transactions for the window (daraja-c2b)
+      C2B gaps       → mpesa reconcile --since <window> (read-only; daraja-c2b)
   after max attempts → status UNKNOWN + alert a human; never auto-repay
 nightly:
   sum(PAID) per shortcode vs M-Pesa org-portal statement; diff → investigation queue

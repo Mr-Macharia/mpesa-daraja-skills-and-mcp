@@ -18,5 +18,6 @@ Language-neutral test cases for the rules every M-Pesa Daraja client in this rep
 | `callback_ips.json` | The `DARAJA_CALLBACK_IPS` source allowlist, CIDRs, IPv4-mapped IPv6, and when `X-Forwarded-For` counts |
 | `verify.json` | `DARAJA_VERIFY_ABOVE`: when a successful STK callback needs a matching stored amount and an STK Query before `SUCCESS`, and when a C2B callback needs a matching Transaction Status answer |
 | `untrusted.json` | Wrapping and cleaning customer-controlled fields (`BillRefNumber`, `AccountReference`, payer names, `TransactionDesc`, `Remarks`) in tool output |
+| `reconcile.json` | Matching Pull Transactions rows to stored results by receipt: the three mismatch lists, duplicate receipts, malformed rows, multiple pages |
 
 Each file starts with a `_doc` line describing how to read its cases. To change a rule, change the fixture first, then make both libraries pass.

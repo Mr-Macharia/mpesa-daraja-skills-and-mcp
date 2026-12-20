@@ -225,3 +225,15 @@ def test_verify_above_valid(text):
 def test_verify_above_invalid(bad):
     with pytest.raises(RuntimeError, match="DARAJA_VERIFY_ABOVE"):
         helpers.parse_verify_above(bad)
+
+
+@named(load("reconcile.json")["cases"])
+def test_reconcile(case):
+    rows = [row for page in case["pull_pages"] for row in helpers.pull_rows(page)]
+    out = helpers.reconcile(rows, case["records"])
+    exp = case["expected"]
+    assert out["pulled"] == exp["pulled"] and out["recorded"] == exp["recorded"]
+    for name in ("missing", "unconfirmed", "amount_mismatch"):
+        assert [r["receipt"] for r in out[name]] == exp[name], name
+    assert len(out["skipped"]) == exp["skipped"]
+    assert all(set(r) == {"index", "receipt", "reason"} for r in out["skipped"])

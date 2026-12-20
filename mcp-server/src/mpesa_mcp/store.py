@@ -324,6 +324,26 @@ class Store:
                     (status, now, *OPEN_STATUSES, corr),
                 )
 
+    def receipts(self, since: float | None = None, until: float | None = None) -> list[dict[str, Any]]:
+        """Latest stored C2B or STK result per receipt received in [since, until): {receipt, status, amount}."""
+        where, args = ["1"], []
+        for clause, value in (("received_at >= ?", since), ("received_at < ?", until)):
+            if value is not None:
+                where.append(clause)
+                args.append(value)
+        with self._lock:
+            rows = self._db.execute("SELECT status, parsed FROM results WHERE " + " AND ".join(where)
+                                    + " ORDER BY rowid", args).fetchall()
+        latest: dict[str, dict[str, Any]] = {}
+        for status, blob in rows:
+            parsed = json.loads(blob)
+            receipt = parsed.get("transaction_id") if parsed.get("kind") == "c2b" else (
+                parsed.get("receipt") if parsed.get("kind") == "stk" else None)
+            if receipt:
+                latest.pop(receipt, None)  # keep insertion order = latest
+                latest[receipt] = {"receipt": receipt, "status": status, "amount": parsed.get("amount")}
+        return list(latest.values())
+
     def latest_result(self, ids: list[str]) -> tuple[str, dict[str, Any]] | None:
         ids = [str(i) for i in ids if i]
         if not ids:

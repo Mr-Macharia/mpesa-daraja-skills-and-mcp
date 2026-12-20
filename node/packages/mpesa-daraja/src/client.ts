@@ -12,8 +12,8 @@ import {
   type Approver, BudgetExceededError, budgets, type Guardrails, GuardrailError, guardMoney, guardPayout, periodStarts,
 } from "./guardrails.ts";
 import {
-  basicAuthHeader, c2bVerdict, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, parseVerifyAbove, stkPassword, stkVerdict, whole,
-  timestamp, validateAmount,
+  basicAuthHeader, c2bVerdict, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, parseVerifyAbove, pullRows, reconcile, stkPassword, stkVerdict, whole,
+  timestamp, wrapUntrusted, validateAmount,
 } from "./helpers.ts";
 import { parseScenarios, SANDBOX_PASSKEY, simulatorFetch, World } from "./simulator.ts";
 import { type ApprovalFilter, MemoryStore, OPEN_STATUSES, type RequestFilter, type RequestRecord, type Status, type Store } from "./store.ts";
@@ -119,6 +119,8 @@ function c2bVerification(verdict: ReturnType<typeof c2bVerdict>, threshold: numb
 function pendingVerification(found: { status: Status; parsed: Parsed }): boolean {
   return found.status === "ACCEPTED" && (found.parsed.verification as Verification | undefined)?.status === "pending";
 }
+
+const MAX_PULL_PAGES = 1000;
 
 export class DarajaError extends Error {
   override name = "DarajaError";
@@ -870,6 +872,41 @@ export class Daraja {
       Msisdn: normalizePhone(a.phone ?? "254708374149"),
       BillRefNumber: command === "CustomerPayBillOnline" ? (a.billRef ?? "TEST") : null,
     });
+  }
+
+  /** C2B transactions for a window ('YYYY-MM-DD HH:MM:SS', EAT) via Pull Transactions; one page from offset. */
+  async pullTransactions(a: { start: string; end: string; offset?: number; shortcode?: string }) {
+    return this.post("/pulltransactions/v1/query", {
+      ShortCode: a.shortcode ?? this.opts.shortcode, StartDate: a.start, EndDate: a.end, OffSetValue: String(a.offset ?? 0),
+    });
+  }
+
+  /**
+   * Pull every page of C2B transactions for [since, until) (Unix seconds; until defaults to now) and match them by
+   * receipt to stored results. Reports missing, unconfirmed and amount_mismatch; never changes a record.
+   * Phones are masked unless full is true. Needs a store with receipts (MemoryStore has it).
+   */
+  async reconcile(a: { since: number; until?: number; shortcode?: string; full?: boolean }) {
+    if (!this.store.receipts) throw new Error("This store has no receipts; add it to use reconcile.");
+    const until = a.until ?? Date.now() / 1000;
+    for (const [name, v] of [["since", a.since], ["until", until]] as const) {
+      if (typeof v !== "number" || !Number.isFinite(v)) throw new Error(`${name} must be Unix seconds, got ${JSON.stringify(v)}`);
+    }
+    if (until <= a.since) throw new Error("until must be after since");
+    const fmt = (t: number) => timestamp(new Date(t * 1000)).replace(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/, "$1-$2-$3 $4:$5:$6");
+    const shortcode = a.shortcode ?? this.opts.shortcode;
+    const start = fmt(Math.floor(a.since)), end = fmt(Math.ceil(until));  // Pull takes whole seconds
+    const rows: unknown[] = [];
+    for (let pages = 0; ; pages++) {
+      if (pages >= MAX_PULL_PAGES) throw new Error(`Pull Transactions returned more than ${MAX_PULL_PAGES} pages; use a shorter range`);
+      const reply = await this.pullTransactions({ start, end, offset: rows.length, shortcode });
+      const page = pullRows(reply?.Response);
+      if (!page.length) break;
+      rows.push(...page);
+    }
+    const out = reconcile(rows, await this.store.receipts({ since: a.since, until: a.until }));
+    if (!a.full) for (const m of out.missing) m.phone = maskPhone(m.phone as string | number | null);
+    return wrapUntrusted({ since: start, until: end, shortcode, ...out });
   }
 
   // ---------------------------------------------------------------- payouts

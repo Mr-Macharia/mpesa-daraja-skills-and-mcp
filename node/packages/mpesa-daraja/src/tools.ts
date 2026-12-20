@@ -66,6 +66,12 @@ const DEFS: Def[] = [
     "The answer arrives later; read it with get_result using the returned ID.",
     obj({ transaction_id: s("M-Pesa receipt"), original_conversation_id: s("OriginatorConversationID") }), false,
     (d, a) => d.transactionStatus({ transactionId: a.transaction_id, originalConversationId: a.original_conversation_id })],
+  ["reconcile", "Reconcile C2B payments: Pull Transactions for [since, until) matched by receipt to stored callbacks. " +
+    "Lists missing (in Pull, not recorded as SUCCESS), unconfirmed (recorded SUCCESS, not in Pull), amount_mismatch and " +
+    "skipped rows. Read-only: never changes or resends anything; check each mismatch with transaction_status.",
+    obj({ since: n("Start, Unix seconds"), until: n("End (exclusive), Unix seconds; default now"),
+      shortcode: s("Shortcode; default the configured one") }, ["since"]), false,
+    (d, a) => d.reconcile({ since: a.since, until: a.until, shortcode: a.shortcode })],
   ["account_balance", "Request shortcode balances; read them later with get_result using the returned ID.",
     obj({}), false, (d) => d.accountBalance()],
   ["stk_push", "Send an M-Pesa Express (STK Push) PIN prompt and return immediately with status ACCEPTED (not paid). " +

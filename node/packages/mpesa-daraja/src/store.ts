@@ -6,7 +6,7 @@
  */
 
 import { type Budgets, checkBudgets, counts, type Period, spentIn } from "./guardrails.ts";
-import type { Parsed } from "./helpers.ts";
+import type { Parsed, ReconcileRecord } from "./helpers.ts";
 
 /**
  * reserve() writes SENDING before a request leaves the process; the reply moves it on. Only FAILED may be
@@ -113,6 +113,8 @@ export interface Store {
   addResult(correlationIds: string[], status: Status, parsed: Parsed): Promise<void>;
   /** The most recent result stored under any of these IDs. */
   latestResult(ids: string[]): Promise<{ status: Status; parsed: Parsed } | undefined>;
+  /** Latest C2B or STK result per receipt received in [since, until). Daraja.reconcile needs it. */
+  receipts?(filter?: { since?: number; until?: number }): Promise<ReconcileRecord[]>;
   /** Requests newest first, SENDING reported as UNKNOWN. Optional: Daraja.listRequests needs it. */
   listRequests?(filter: RequestFilter): Promise<RequestRecord[]>;
   /** Budgeted spend in the current EAT day and month. Required when budgets are set. */
@@ -125,10 +127,22 @@ export interface Store {
   listApprovals?(filter: ApprovalFilter): Promise<ApprovalRecord[]>;
 }
 
+/** Latest result per receipt (C2B transaction_id, STK receipt), in the order given (oldest first). */
+export function receiptsOf(results: Iterable<{ status: Status; parsed: Parsed }>): ReconcileRecord[] {
+  const latest = new Map<string, ReconcileRecord>();
+  for (const { status, parsed } of results) {
+    const receipt = parsed.kind === "c2b" ? parsed.transaction_id : parsed.kind === "stk" ? parsed.receipt : undefined;
+    if (!receipt) continue;
+    latest.delete(String(receipt));
+    latest.set(String(receipt), { receipt: String(receipt), status, amount: parsed.amount });
+  }
+  return [...latest.values()];
+}
+
 export class MemoryStore implements Store {
   private requests = new Map<string, RequestRecord>();
   private index = new Map<string, string>();
-  private results: { id: string; status: Status; parsed: Parsed }[] = [];
+  private results: { id: string; status: Status; parsed: Parsed; at: number }[] = [];
   private approvals: ApprovalRecord[] = [];
 
   async getRequest(keyOrId: string) {
@@ -177,7 +191,7 @@ export class MemoryStore implements Store {
 
   async addResult(correlationIds: string[], status: Status, parsed: Parsed) {
     for (const id of new Set(correlationIds.filter(Boolean))) {
-      this.results.push({ id, status, parsed: structuredClone(parsed) });
+      this.results.push({ id, status, parsed: structuredClone(parsed), at: Date.now() / 1000 });
       const rec = this.requests.get(this.index.get(id) ?? "");
       if (rec && OPEN_STATUSES.includes(rec.status)) rec.status = status;
     }
@@ -190,6 +204,11 @@ export class MemoryStore implements Store {
       if (wanted.has(r.id)) return { status: r.status, parsed: structuredClone(r.parsed) };
     }
     return undefined;
+  }
+
+  async receipts(filter: { since?: number; until?: number } = {}) {
+    return receiptsOf(this.results.filter((r) => (filter.since === undefined || r.at >= filter.since)
+      && (filter.until === undefined || r.at < filter.until)));
   }
 
   async listRequests(filter: RequestFilter = {}) {

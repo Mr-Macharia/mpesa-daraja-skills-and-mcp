@@ -306,3 +306,46 @@ export function c2bVerdict(threshold: number | undefined | null, callbackAmount:
   if (whole(query.amount) !== amount) return { status: "UNKNOWN", reason: "amount_mismatch" };
   return { status: "SUCCESS", reason: null };
 }
+
+// ---------------------------------------------------------------- Reconciling Pull Transactions
+
+/** Flatten a Pull Transactions `Response` (a list of row lists) into rows. */
+export function pullRows(response: unknown): unknown[] {
+  if (!Array.isArray(response)) return [];
+  return response.flatMap((page) => (Array.isArray(page) ? page : [page]));
+}
+
+export interface ReconcileRecord { receipt: string; status: string; amount: unknown }
+
+/**
+ * Match Pull rows to stored results by receipt. Reports only; changes nothing.
+ * missing: in Pull, no SUCCESS record. unconfirmed: SUCCESS record, not in Pull.
+ * amount_mismatch: both, whole-shilling amounts differ. skipped: unusable or conflicting rows.
+ */
+export function reconcile(rows: unknown[], records: ReconcileRecord[]) {
+  const pulled = new Map<string, { receipt: string; amount: number; time: unknown; phone: unknown; bill_ref: unknown }>();
+  const skipped: { index: number; receipt: string | null; reason: string }[] = [];
+  // A skipped row reports where it was and why, never its fields: no phone or customer text leaks.
+  for (const [index, row] of rows.entries()) {
+    const r = row !== null && typeof row === "object" && !Array.isArray(row) ? (row as Json) : undefined;
+    const receipt = r?.transactionId, amount = r ? whole(r.amount) : undefined;
+    if (!receipt || typeof receipt !== "string") skipped.push({ index, receipt: null, reason: "no transactionId" });
+    else if (amount === undefined) skipped.push({ index, receipt, reason: "amount is not a whole number of shillings" });
+    else if (pulled.has(receipt)) {
+      if (pulled.get(receipt)!.amount !== amount) skipped.push({ index, receipt, reason: "receipt repeated with a different amount" });
+    } else pulled.set(receipt, { receipt, amount, time: r!.trxDate, phone: r!.msisdn, bill_ref: r!.billreference });
+  }
+  const success = new Map(records.filter((x) => x.status === "SUCCESS").map((x) => [x.receipt, x]));
+  const check = (receipt: string) => `mpesa check ${receipt}`;
+  const missing = [], amount_mismatch = [];
+  for (const [receipt, p] of pulled) {
+    const rec = success.get(receipt);
+    if (!rec) missing.push({ ...p, check: check(receipt) });
+    else if (whole(rec.amount) !== p.amount) {
+      amount_mismatch.push({ receipt, pull_amount: p.amount, recorded_amount: whole(rec.amount) ?? null, check: check(receipt) });
+    }
+  }
+  const unconfirmed = [...success].filter(([r]) => !pulled.has(r))
+    .map(([receipt, rec]) => ({ receipt, amount: whole(rec.amount) ?? null, check: check(receipt) }));
+  return { pulled: pulled.size, recorded: records.length, missing, unconfirmed, amount_mismatch, skipped };
+}

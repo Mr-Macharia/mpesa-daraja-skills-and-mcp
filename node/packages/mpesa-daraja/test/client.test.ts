@@ -161,7 +161,7 @@ test("agent tools: errors are data, read-only hides money tools", async () => {
   const f = fake({});
   const d = client(f);
   const tools = mpesaTools(d);
-  assert.equal(tools.length, 14);
+  assert.equal(tools.length, 15);
   assert.ok(mpesaTools(d, { readOnly: true }).every((t) => !t.movesMoney));
   const phone = tools.find((t) => t.name === "normalize_phone")!;
   assert.deepEqual(await phone.execute({ phone: "0712345678" }), { input: "0712345678", msisdn: "254712345678" });
