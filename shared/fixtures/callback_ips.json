@@ -1,0 +1,108 @@
+{
+  "_doc": "DARAJA_CALLBACK_IPS source checks. Each case: allowlist text, the connecting peer, the X-Forwarded-For header (or null), and whether the callback is allowed. X-Forwarded-For counts only when the peer is loopback or private, and then only its last entry. 'invalid' lists allowlist texts that must be refused.",
+  "cases": [
+    {
+      "name": "empty allowlist allows all",
+      "allowlist": "",
+      "peer": "8.8.8.8",
+      "forwarded_for": null,
+      "allowed": true
+    },
+    {
+      "name": "exact IPv4",
+      "allowlist": "196.201.214.200",
+      "peer": "196.201.214.200",
+      "forwarded_for": null,
+      "allowed": true
+    },
+    {
+      "name": "CIDR IPv4",
+      "allowlist": "196.201.214.0/24, 1.2.3.4",
+      "peer": "196.201.214.9",
+      "forwarded_for": null,
+      "allowed": true
+    },
+    {
+      "name": "outside blocked",
+      "allowlist": "196.201.214.0/24",
+      "peer": "8.8.8.8",
+      "forwarded_for": null,
+      "allowed": false
+    },
+    {
+      "name": "IPv6 CIDR",
+      "allowlist": "2001:db8::/32",
+      "peer": "2001:db8::1",
+      "forwarded_for": null,
+      "allowed": true
+    },
+    {
+      "name": "IPv4-mapped IPv6 peer",
+      "allowlist": "196.201.214.0/24",
+      "peer": "::ffff:196.201.214.9",
+      "forwarded_for": null,
+      "allowed": true
+    },
+    {
+      "name": "public peer spoofs XFF",
+      "allowlist": "196.201.214.0/24",
+      "peer": "8.8.8.8",
+      "forwarded_for": "196.201.214.9",
+      "allowed": false
+    },
+    {
+      "name": "private peer, last XFF entry used",
+      "allowlist": "196.201.214.0/24",
+      "peer": "172.18.0.3",
+      "forwarded_for": "8.8.8.8, 196.201.214.9",
+      "allowed": true
+    },
+    {
+      "name": "private peer, spoofed first XFF entry ignored",
+      "allowlist": "196.201.214.0/24",
+      "peer": "10.0.0.2",
+      "forwarded_for": "196.201.214.9, 8.8.8.8",
+      "allowed": false
+    },
+    {
+      "name": "loopback peer without XFF judged on itself",
+      "allowlist": "196.201.214.0/24",
+      "peer": "127.0.0.1",
+      "forwarded_for": null,
+      "allowed": false
+    },
+    {
+      "name": "private peer, unparsable XFF blocked",
+      "allowlist": "196.201.214.0/24",
+      "peer": "192.168.1.5",
+      "forwarded_for": "not-an-ip",
+      "allowed": false
+    },
+    {
+      "name": "IPv4-mapped allowlist entry matches IPv4 peer",
+      "allowlist": "::ffff:196.201.214.0/120",
+      "peer": "196.201.214.9",
+      "forwarded_for": null,
+      "allowed": true
+    },
+    {
+      "name": "repeated XFF lines joined, last entry used",
+      "allowlist": "196.201.214.0/24",
+      "peer": "10.0.0.2",
+      "forwarded_for": "196.201.214.9, 8.8.8.8",
+      "allowed": false
+    },
+    {
+      "name": "link-local peer is not a trusted proxy",
+      "allowlist": "196.201.214.0/24",
+      "peer": "169.254.1.1",
+      "forwarded_for": "196.201.214.9",
+      "allowed": false
+    }
+  ],
+  "invalid": [
+    "196.201.214.0/33",
+    "not-an-ip",
+    "1.2.3"
+  ]
+}

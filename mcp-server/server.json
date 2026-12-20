@@ -87,6 +87,12 @@
           "isSecret": true
         },
         {
+          "name": "DARAJA_CALLBACK_IPS",
+          "description": "Comma-separated IPs or CIDR ranges allowed to post callbacks; others get 403",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "DARAJA_TOOLSETS",
           "description": "Comma list: stk,c2b,payouts,ops,qr,ratiba,billmanager",
           "isRequired": false,

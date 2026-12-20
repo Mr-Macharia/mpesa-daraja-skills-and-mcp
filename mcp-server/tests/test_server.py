@@ -271,6 +271,34 @@ async def test_receiver_end_to_end(daraja):
         rx.stop()
 
 
+async def test_receiver_refuses_callbacks_outside_the_allowlist(monkeypatch):
+    monkeypatch.setenv("DARAJA_CALLBACK_IPS", "196.201.214.0/24")
+    rx = CallbackReceiver(server.state(), TOKEN, port=0).start()
+    try:
+        with respx.mock(assert_all_mocked=False) as passthrough:
+            passthrough.route(host="127.0.0.1").pass_through()
+            async with httpx.AsyncClient() as http:
+                url = f"http://127.0.0.1:{rx.port}/cb/{TOKEN}/mpesa/stk/callback"
+                blocked = await http.post(url, json=stk_callback(0), headers={"X-Forwarded-For": "8.8.8.8"})
+                ok = await http.post(url, json=stk_callback(0), headers={"X-Forwarded-For": "196.201.214.9"})
+                forged = await http.post(url, json=stk_callback(0),  # a forged first line, the proxy's own last
+                                         headers=[("X-Forwarded-For", "196.201.214.9"), ("X-Forwarded-For", "8.8.8.8")])
+        assert blocked.status_code == 403 and blocked.json() == {"error": "forbidden"}
+        assert forged.status_code == 403
+        assert ok.status_code == 200
+    finally:
+        rx.stop()
+
+
+def test_simulator_ignores_the_callback_allowlist(monkeypatch):
+    from mpesa_mcp.receiver import callback_ips_from_env
+
+    monkeypatch.setenv("DARAJA_CALLBACK_IPS", "196.201.214.0/24")
+    assert callback_ips_from_env()
+    monkeypatch.setenv("DARAJA_ENV", "simulator")
+    assert callback_ips_from_env() == []
+
+
 def test_callback_urls_carry_token():
     c = make_client(callback_token=TOKEN)
     assert c.config.callback(None, "/mpesa/stk/callback") == f"https://example.com/hooks/cb/{TOKEN}/mpesa/stk/callback"

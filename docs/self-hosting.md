@@ -86,6 +86,10 @@ DARAJA_MCP_TOKENS="n8n:pay:<token>,alice:read:<token>"
 - **Records:** each payment stores the client's name, shown by `mpesa history` and `mpesa_list_requests`. Tokens are never logged.
 - **`DARAJA_MCP_TOKEN`** still works as one client named `default`: `read`, or `pay` when `DARAJA_READ_ONLY=false`. Setting both variables stops the server from starting.
 
+## Callback source allowlist
+
+Set `DARAJA_CALLBACK_IPS` to the IPs or CIDR ranges Safaricom posts callbacks from (ask Safaricom or check the Daraja portal; this kit does not ship a list). Callbacks from anywhere else get 403, are logged, and change nothing. Behind Caddy the connecting address is the proxy's, so the server reads the **last** `X-Forwarded-For` entry, but only when the connecting address is loopback or private. Caddy sets that header by default. Leave the setting empty to accept callbacks from anywhere; the callback token still protects the URL.
+
 ## Checklist
 
 - [ ] `.env` is not committed and is readable only by you.

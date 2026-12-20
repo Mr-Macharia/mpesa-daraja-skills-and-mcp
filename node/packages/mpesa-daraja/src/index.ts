@@ -1,5 +1,6 @@
 export { BASE_URLS, Daraja, DarajaError } from "./client.ts";
 export type { B2bArgs, B2cArgs, DarajaOptions, Env, Outcome, StkPushArgs, TransactionType } from "./client.ts";
+export { callbackSource, callbackSourceAllowed, CallbackSourceError, parseCallbackIps } from "./callbackips.ts";
 export { explainCode, RESULT_CODES } from "./codes.ts";
 export {
   BUDGET_KINDS, BudgetExceededError, budgets, checkBudgets, GuardrailError, guardMoney, guardPayout, periodStarts, SPENDING, spentIn,

@@ -15,6 +15,7 @@ Language-neutral test cases for the rules every M-Pesa Daraja client in this rep
 | `budgets.json` | Daily and monthly payout budgets in EAT, what counts as spent, approval to go over, duplicates never checked |
 | `history.json` | Listing past requests (filters, newest first, `SENDING` shown as `UNKNOWN`) and phone masking (`2547****4149`) |
 | `scenarios.json` | Simulator outcomes, magic phones and how a scenario is picked (header, scenario file, phone) |
+| `callback_ips.json` | The `DARAJA_CALLBACK_IPS` source allowlist, CIDRs, IPv4-mapped IPv6, and when `X-Forwarded-For` counts |
 | `untrusted.json` | Wrapping and cleaning customer-controlled fields (`BillRefNumber`, `AccountReference`, payer names, `TransactionDesc`, `Remarks`) in tool output |
 
 Each file starts with a `_doc` line describing how to read its cases. To change a rule, change the fixture first, then make both libraries pass.

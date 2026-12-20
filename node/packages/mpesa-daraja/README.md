@@ -61,6 +61,8 @@ await daraja.getResult("order-1042"); // SUCCESS with the receipt, once the call
 await daraja.listRequests({ status: "FAILED", since: Date.now() / 1000 - 86400 }); // newest first, phones masked
 ```
 
+To accept callbacks only from Safaricom's addresses, set `callbackIps` (or `DARAJA_CALLBACK_IPS`) to IPs or CIDR ranges and pass the caller's address: `handleCallback(req.body, { sourceIp: req.socket.remoteAddress, forwardedFor: req.headers["x-forwarded-for"] })`. Other sources throw `CallbackSourceError` (`statusCode` 403) and nothing is stored. `forwardedFor` counts only when `sourceIp` is loopback or private (your proxy), and only its last entry. The simulator ignores the setting.
+
 `listRequests` is optional on the `Store` interface, so existing custom stores keep working; add it to yours to use history.
 
 Put a secret token in the callback path. Daraja doesn't sign its callbacks.
