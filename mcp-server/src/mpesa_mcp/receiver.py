@@ -39,9 +39,13 @@ def parse_callback_ips(text: str | None) -> list[Network]:
         if not entry:
             continue
         try:
-            nets.append(ipaddress.ip_network(entry, strict=False))
+            net = ipaddress.ip_network(entry, strict=False)
         except ValueError:
             raise RuntimeError(f"DARAJA_CALLBACK_IPS: not an IP or CIDR range: {entry!r}") from None
+        mapped = net.network_address.ipv4_mapped if net.version == 6 else None
+        if mapped is not None and net.prefixlen >= 96:  # ::ffff:a.b.c.d matches IPv4 peers, as in Node
+            net = ipaddress.ip_network(f"{mapped}/{net.prefixlen - 96}")
+        nets.append(net)
     return nets
 
 
@@ -50,6 +54,11 @@ def callback_ips_from_env() -> list[Network]:
     if (os.environ.get("DARAJA_ENV") or "").strip().lower() == "simulator":
         return []
     return parse_callback_ips(os.environ.get("DARAJA_CALLBACK_IPS"))
+
+
+# Peers trusted to set X-Forwarded-For (our own proxy). The same list as Node's callbackips.ts.
+_PROXY_NETS = [ipaddress.ip_network(n) for n in
+               ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128")]
 
 
 def _ip(text: str | None):
@@ -64,7 +73,7 @@ def callback_source(peer: str | None, forwarded_for: str | None) -> str | None:
     """The caller's address. X-Forwarded-For counts only from a loopback or private peer (our own
     proxy), and only its last entry, the one that proxy added; anyone else could forge it."""
     ip = _ip(peer)
-    if ip is not None and (ip.is_loopback or ip.is_private) and forwarded_for:
+    if ip is not None and any(ip in net for net in _PROXY_NETS) and forwarded_for:
         fwd = _ip(forwarded_for.rsplit(",", 1)[-1])
         return str(fwd) if fwd is not None else None
     return str(ip) if ip is not None else None
@@ -119,9 +128,10 @@ class CallbackReceiver:
                 if not self.path.startswith(prefix):
                     self.send_error(404)
                     return
-                if not callback_source_allowed(allow, self.client_address[0], self.headers.get("X-Forwarded-For")):
+                fwd = ", ".join(self.headers.get_all("X-Forwarded-For") or []) or None  # all lines
+                if not callback_source_allowed(allow, self.client_address[0], fwd):
                     log.warning("callback refused from %s: %s",
-                                callback_source(self.client_address[0], self.headers.get("X-Forwarded-For")),
+                                callback_source(self.client_address[0], fwd),
                                 self.path.replace(receiver.token, "<token>"))
                     body = b'{"error": "forbidden"}'
                     self.send_response(403)

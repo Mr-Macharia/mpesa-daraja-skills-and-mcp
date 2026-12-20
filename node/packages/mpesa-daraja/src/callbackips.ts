@@ -25,14 +25,16 @@ export function parseCallbackIps(text: string | undefined): BlockList | undefine
   for (const raw of (text ?? "").split(",")) {
     const entry = raw.trim();
     if (!entry) continue;
-    const [addr, bits, extra] = entry.split("/");
+    const [addr, bitsText, extra] = entry.split("/");
     const ip = cleanIp(addr);
+    const mapped = ip !== undefined && isIP(addr.trim()) === 6 && isIP(ip) === 4; // ::ffff:a.b.c.d/n covers IPv4 /(n-96)
+    const bits = bitsText === undefined ? undefined : Number(bitsText) - (mapped ? 96 : 0);
     const max = ip && isIP(ip) === 6 ? 128 : 32;
-    if (!ip || extra !== undefined || (bits !== undefined && !(/^\d+$/.test(bits) && Number(bits) <= max))) {
+    if (!ip || extra !== undefined || (bitsText !== undefined && !(/^\d+$/.test(bitsText) && bits! >= 0 && bits! <= max))) {
       throw new Error(`DARAJA_CALLBACK_IPS: not an IP or CIDR range: '${entry}'`);
     }
     if (bits === undefined) list.addAddress(ip, family(ip));
-    else list.addSubnet(ip, Number(bits), family(ip));
+    else list.addSubnet(ip, bits, family(ip));
     any = true;
   }
   return any ? list : undefined;

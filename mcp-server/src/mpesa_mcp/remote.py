@@ -134,7 +134,7 @@ class Gateway:
         if scope["method"] != "POST":
             return await _reply(send, 405, {"error": "POST only"})
         peer = (scope.get("client") or (None,))[0]
-        fwd = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"x-forwarded-for"), None)
+        fwd = ", ".join(v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"x-forwarded-for") or None
         if not callback_source_allowed(self.callback_ips, peer, fwd):
             log.warning("callback refused from %s: %s", callback_source(peer, fwd),
                         path.replace(prefix, "/cb/<token>/"))

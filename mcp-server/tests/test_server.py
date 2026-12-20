@@ -281,7 +281,10 @@ async def test_receiver_refuses_callbacks_outside_the_allowlist(monkeypatch):
                 url = f"http://127.0.0.1:{rx.port}/cb/{TOKEN}/mpesa/stk/callback"
                 blocked = await http.post(url, json=stk_callback(0), headers={"X-Forwarded-For": "8.8.8.8"})
                 ok = await http.post(url, json=stk_callback(0), headers={"X-Forwarded-For": "196.201.214.9"})
+                forged = await http.post(url, json=stk_callback(0),  # a forged first line, the proxy's own last
+                                         headers=[("X-Forwarded-For", "196.201.214.9"), ("X-Forwarded-For", "8.8.8.8")])
         assert blocked.status_code == 403 and blocked.json() == {"error": "forbidden"}
+        assert forged.status_code == 403
         assert ok.status_code == 200
     finally:
         rx.stop()

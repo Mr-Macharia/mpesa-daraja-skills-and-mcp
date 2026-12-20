@@ -515,7 +515,7 @@ test("callbackIps refuses other sources before storing anything", async () => {
   await d.stkPush({ phone: "0712345678", amount: 1, accountReference: "a", idempotencyKey: "order-ip" });
   await assert.rejects(d.handleCallback(stkCallback(0), { sourceIp: "8.8.8.8" }),
     (e: any) => e.name === "CallbackSourceError" && e.statusCode === 403);
-  await assert.rejects(d.handleCallback(stkCallback(0)), /CallbackSourceError|refused/);
+  await assert.rejects(d.handleCallback(stkCallback(0)), (e: any) => e.name === "CallbackSourceError"); // no sourceIp
   assert.notEqual((await d.getResult("order-ip", false)).status, "SUCCESS");
   const { status } = await d.handleCallback(stkCallback(0), { sourceIp: "10.0.0.2", forwardedFor: "196.201.214.9" });
   assert.equal(status, "SUCCESS");
