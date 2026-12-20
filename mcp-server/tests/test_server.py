@@ -1097,3 +1097,64 @@ async def test_reversal_without_ocid_falls_back_to_receipt(daraja):
     out = await server.reverse_transaction("PDU91HIVIT", 200, "wrong payment", wait=True)
     await task
     assert out.status == "SUCCESS" and body(status)["TransactionID"] == "PDU91HIVIT"
+
+
+def test_approval_log_is_append_only(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)  # a database from before the approval log
+    db.execute("CREATE TABLE requests (key TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, "
+               "attempts INTEGER NOT NULL DEFAULT 1, response TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+    db.commit()
+    db.close()
+    st = Store(path)
+    st.add_approval("k1", "approved", "Payout: KES 5,000 to 254712345678", "n8n")
+    st.add_approval("k2", "refused", "Reversal of X")
+    assert [e["key"] for e in st.list_approvals()] == ["k2", "k1"]
+    assert st.list_approvals(key="k1")[0]["client"] == "n8n"
+    import time
+
+    assert st.list_approvals(since=time.time() + 60) == []
+    with pytest.raises(ValueError):
+        st.add_approval("k3", "maybe", "x")
+    with pytest.raises(ValueError):
+        st.list_approvals(limit=0)
+    for sql in ("UPDATE approvals SET decision = 'approved'", "DELETE FROM approvals"):
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            st._db.execute(sql)
+    assert len(st.list_approvals()) == 2
+    assert not [n for n in dir(Store) if "approval" in n and not n.startswith(("add_", "list_"))]
+
+
+async def test_every_payout_path_logs_one_decision(daraja, monkeypatch):
+    monkeypatch.setenv("DARAJA_APPROVAL_THRESHOLD", "1000")
+    daraja.post("/mpesa/b2c/v3/paymentrequest").respond(200, json=B2C_ACK)
+    daraja.post("/mpesa/b2b/v1/paymentrequest").respond(200, json=B2C_ACK)
+    daraja.post("/mpesa/reversal/v1/request").respond(200, json=B2C_ACK)
+    token = server.CLIENT.set("n8n")
+    try:
+        await server.b2c_payment("0712345678", 5000, "r", "c1", ctx=FakeCtx(answer=accepted(True)))
+        await server.b2c_payment("0712345678", 5000, "r", "c1", ctx=FakeCtx(answer=accepted(True)))  # duplicate
+        await server.b2b_payment("600000", 500, "inv-1", idempotency_key="b1")
+        with pytest.raises(PermissionError):
+            await server.reverse_transaction("NLJ7RT61SV", 5000, "dup", ctx=FakeCtx(answer=accepted(False)))
+    finally:
+        server.CLIENT.reset(token)
+    log = {e["key"]: e for e in server.state().list_approvals()}
+    assert {k: e["decision"] for k, e in log.items()} == {
+        "c1": "approved", "b1": "auto-approved", "reversal:NLJ7RT61SV": "refused"}
+    assert all(e["client"] == "n8n" for e in log.values())
+    assert "needs approval" in log["c1"]["summary"] and "254712345678" in log["c1"]["summary"]
+    out = server.list_approvals()
+    assert out["count"] == 3 and all("254712345678" not in e["summary"] for e in out["approvals"])
+    assert "2547****5678" in next(e for e in out["approvals"] if e["key"] == "c1")["summary"]
+    assert "254712345678" in server.approvals(key="c1", full=True)[0]["summary"]
+
+
+async def test_list_approvals_empty_and_read_only():
+    assert server.list_approvals()["count"] == 0 and "message" in server.list_approvals()
+    with pytest.raises(ValueError):
+        server.list_approvals(since="last week")
+    names = {t.name for t in await server.create_server(read_only=True).list_tools()}
+    assert "mpesa_list_approvals" in names

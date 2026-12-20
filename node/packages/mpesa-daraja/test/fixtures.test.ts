@@ -69,11 +69,11 @@ describe("guardrails", () => {
       const g = {
         env: c.env, allowLiveMoneyMovement: c.allow_live, readOnly: c.read_only,
         approvalThreshold: c.threshold ?? undefined, allowedRecipients: c.allowlist ?? undefined,
-        approve: answer === undefined ? undefined : () => answer,
+        approve: answer === undefined ? undefined : () => answer, dailyBudget: c.daily_budget,
       };
       try {
         guardMoney(g);
-        await guardPayout(g, store, "key-1", c.amount, c.recipient, "Payout");
+        await guardPayout(g, store, "key-1", c.amount, c.recipient, "Payout", c.daily_budget ? "b2c" : undefined);
         const previous = await store.getRequest("key-1");
         assert.equal(previous && previous.status !== "FAILED" ? "duplicate" : "send", c.expect);
       } catch (exc) {
@@ -81,6 +81,9 @@ describe("guardrails", () => {
         assert.equal(c.expect, "refuse", String(exc));
         assert.ok(String(exc).includes(c.contains), String(exc));
       }
+      const log = await store.listApprovals();
+      assert.deepEqual(log.map((e) => e.decision), c.decision ? [c.decision] : []);
+      assert.ok(log.every((e) => e.key === "key-1" && e.summary.startsWith("Payout")));
     });
   }
 });

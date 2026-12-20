@@ -83,7 +83,7 @@ DARAJA_MCP_TOKENS="n8n:pay:<token>,alice:read:<token>"
 - **`read`** clients never see or call tools that move money or write.
 - **`pay`** clients get the tools the server allows. `DARAJA_READ_ONLY=true` (the hosted default) still wins, so set `DARAJA_READ_ONLY=false` for `pay` to matter. The approval threshold, allowlist and budgets still apply.
 - **Revoke** a client by removing its entry and restarting the server.
-- **Records:** each payment stores the client's name, shown by `mpesa history` and `mpesa_list_requests`. Tokens are never logged.
+- **Records:** each payment stores the client's name, shown by `mpesa history` and `mpesa_list_requests`. Every payout guard decision also goes to an append-only approval log with the client's name (`mpesa history --approvals`, `mpesa_list_approvals`). Tokens are never logged.
 - **`DARAJA_MCP_TOKEN`** still works as one client named `default`: `read`, or `pay` when `DARAJA_READ_ONLY=false`. Setting both variables stops the server from starting.
 
 ## Callback source allowlist

@@ -30,6 +30,8 @@ BUDGET_KINDS = ("b2c", "b2b", "tax")
 SPENDING = (SENDING, ACCEPTED, UNKNOWN, SUCCESS)  # FAILED releases its amount
 EAT = timezone(timedelta(hours=3), "EAT")
 # Added after the first release; older databases gain them on open.
+# Payout guard decisions in the append-only approval log. over-budget: a human approved going over a budget.
+DECISIONS = ("refused", "approved", "auto-approved", "over-budget")
 _LEDGER_COLUMNS = (("amount", "INTEGER"), ("recipient", "TEXT"), ("fee", "INTEGER"), ("client", "TEXT"))
 
 
@@ -75,6 +77,19 @@ CREATE TABLE IF NOT EXISTS results (
 CREATE INDEX IF NOT EXISTS results_corr ON results(corr_id);
 CREATE INDEX IF NOT EXISTS requests_created ON requests(created_at);
 CREATE INDEX IF NOT EXISTS request_ids_key ON request_ids(key);
+CREATE TABLE IF NOT EXISTS approvals (
+    id         INTEGER PRIMARY KEY,
+    key        TEXT NOT NULL,
+    client     TEXT,
+    summary    TEXT NOT NULL,
+    decision   TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS approvals_created ON approvals(created_at);
+CREATE TRIGGER IF NOT EXISTS approvals_no_update BEFORE UPDATE ON approvals
+BEGIN SELECT RAISE(ABORT, 'approvals are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS approvals_no_delete BEFORE DELETE ON approvals
+BEGIN SELECT RAISE(ABORT, 'approvals are append-only'); END;
 """
 
 
@@ -245,6 +260,34 @@ class Store:
                             "attempts": attempts, "created_at": created, "updated_at": updated, "ids": ids,
                             "client": client})
         return out
+
+    # ------------------------------------------------------------------ #
+    # Approval log (append-only: no update or delete, and triggers refuse raw SQL ones)
+    # ------------------------------------------------------------------ #
+
+    def add_approval(self, key: str, decision: str, summary: str, client: str | None = None) -> None:
+        if decision not in DECISIONS:
+            raise ValueError(f"Unknown decision {decision!r}; use one of {', '.join(DECISIONS)}")
+        with self._lock, self._tx():
+            self._db.execute("INSERT INTO approvals(key, client, summary, decision, created_at) VALUES (?,?,?,?,?)",
+                             (key, client, summary, decision, time.time()))
+
+    def list_approvals(self, since: float | None = None, until: float | None = None, key: str | None = None,
+                       limit: int = 100) -> list[dict[str, Any]]:
+        """Approval-log entries newest first. since is inclusive, until exclusive (Unix seconds)."""
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        where, args = [], []
+        for clause, value in (("key = ?", key), ("created_at >= ?", since), ("created_at < ?", until)):
+            if value is not None:
+                where.append(clause)
+                args.append(value)
+        sql = "SELECT id, key, client, summary, decision, created_at FROM approvals"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+        return [dict(zip(("id", "key", "client", "summary", "decision", "created_at"), r, strict=True)) for r in rows]
 
     def ledger(self, since: float | None = None, until: float | None = None,
                kind: str | None = None) -> list[tuple[str, int, int | None, float]]:

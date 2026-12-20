@@ -318,23 +318,33 @@ async def _guard_payout(ctx: Context | None, key: str, amount: int, recipient: s
     previous = st.get_request(key)
     if previous and previous.status != FAILED:
         return False
+    # Every decision below adds exactly one approval-log entry: the text shown, and the outcome.
     allowed = allowed_recipients()
     if allowed is not None and recipient is not None and recipient not in allowed:
+        st.add_approval(key, "refused", summary, CLIENT.get())
         raise PermissionError(f"Refusing to pay {recipient}: not in DARAJA_ALLOWED_RECIPIENTS. Nothing was sent.")
-    threshold = approval_threshold()
-    if threshold is not None and amount > threshold:
-        await _ask_approval(ctx, f"{summary} is above DARAJA_APPROVAL_THRESHOLD (KES {threshold:,}) "
-                                 "and needs approval.", "Raise the threshold")
-    limits = budgets()
-    if kind not in BUDGET_KINDS or not limits:
-        return False
-    spent = st.spent()
-    over = [str(BudgetExceeded(p, lim, spent[p], amount)) for p, lim in limits.items() if spent[p] + amount > lim]
-    if not over:
-        return False
-    # One prompt names every budget it would exceed; the approval then covers them all.
-    await _ask_approval(ctx, f"{summary}: {' '.join(over)}", "Raise the budget")
-    return True
+    decision, shown = "auto-approved", summary
+    try:
+        threshold = approval_threshold()
+        if threshold is not None and amount > threshold:
+            shown = f"{summary} is above DARAJA_APPROVAL_THRESHOLD (KES {threshold:,}) and needs approval."
+            await _ask_approval(ctx, shown, "Raise the threshold")
+            decision = "approved"
+        limits = budgets()
+        if kind in BUDGET_KINDS and limits:
+            spent = st.spent()
+            over = [str(BudgetExceeded(p, lim, spent[p], amount)) for p, lim in limits.items()
+                    if spent[p] + amount > lim]
+            if over:
+                # One prompt names every budget it would exceed; the approval then covers them all.
+                shown = f"{summary}: {' '.join(over)}"
+                await _ask_approval(ctx, shown, "Raise the budget")
+                decision = "over-budget"
+    except PermissionError:
+        st.add_approval(key, "refused", shown, CLIENT.get())
+        raise
+    st.add_approval(key, decision, shown, CLIENT.get())
+    return decision == "over-budget"
 
 
 async def _ask_approval(ctx: Context | None, needs: str, instead: str) -> None:
@@ -779,6 +789,34 @@ def list_requests(status: str | None = None, kind: str | None = None, since: str
     rows = history(status, kind, since, until, limit)
     return {"count": len(rows), "requests": rows,
             **({} if rows else {"message": "No requests match. Requests appear here after a tool sends one."})}
+
+
+_KENYAN_PHONE = re.compile(r"\b254[17]\d{8}\b")
+
+
+def approvals(since: str | float | None = None, until: str | float | None = None, key: str | None = None,
+              limit: int = 100, full: bool = False) -> list[dict[str, Any]]:
+    """Approval-log entries, newest first. Phones inside the summary are masked unless full."""
+    rows = state().list_approvals(parse_time(since), parse_time(until), key or None, limit)
+    if not full:
+        for row in rows:
+            row["summary"] = _KENYAN_PHONE.sub(lambda m: helpers.mask_phone(m.group()) or "", row["summary"])
+    return rows
+
+
+@tool(READ_ONLY)
+def list_approvals(since: str | None = None, until: str | None = None, key: str | None = None,
+                   limit: int = 100) -> dict[str, Any]:
+    """List the append-only approval log, newest first: every payout guard decision.
+
+    Each entry: idempotency key, client name, the summary shown, decision (refused, approved,
+    auto-approved, over-budget: a human approved going over a budget) and time.
+    since/until: today, 7d, YYYY-MM-DD, an ISO date-time or Unix seconds (until is exclusive).
+    Phone numbers are masked. Read-only.
+    """
+    rows = approvals(since, until, key, limit)
+    return {"count": len(rows), "approvals": rows,
+            **({} if rows else {"message": "No approval decisions match. Payouts add one each."})}
 
 
 def spend_totals(since: str | float | None = None, until: str | float | None = None,

@@ -739,6 +739,7 @@ def result(
     _show_outcome(_run_tool(server.get_result(id), as_json), as_json)
 
 
+APPROVALS_CSV = ("id", "created_at", "key", "client", "decision", "summary")
 HISTORY_CSV = ("key", "kind", "status", "created_at", "updated_at", "phone", "amount", "receipt", "result_code", "client")
 
 
@@ -755,6 +756,7 @@ def history(
     limit: Annotated[int, typer.Option(help="At most this many rows (1-1000).")] = 100,
     full: Annotated[bool, typer.Option("--full", help="Show phone numbers in full.")] = False,
     as_csv: Annotated[bool, typer.Option("--csv", help="CSV on stdout.")] = False,
+    approvals: Annotated[bool, typer.Option("--approvals", help="The payout approval log instead.")] = False,
     as_json: JsonOpt = False,
 ) -> None:
     """Requests sent from this machine, newest first, with their latest result."""
@@ -765,6 +767,33 @@ def history(
 
     if as_csv and as_json:
         _fail("Choose one of --json and --csv.")
+    if approvals:
+        if status_ or kind:
+            _fail("--status and --kind don't apply to --approvals.", as_json)
+        try:
+            entries = server.approvals(since, limit=limit, full=full)
+        except ValueError as exc:
+            _fail(str(exc), as_json)
+        for e in entries:
+            e["created_at"] = datetime.fromtimestamp(e["created_at"], helpers.EAT).isoformat(timespec="seconds")
+        if as_json:
+            _print_json(entries)
+        elif as_csv:
+            out = csv.writer(sys.stdout)
+            out.writerow(APPROVALS_CSV)
+            for e in entries:
+                out.writerow([_csv_cell(e.get(k)) for k in APPROVALS_CSV])
+        elif not entries:
+            console.print("No approval decisions yet. Each payout adds one.")
+        else:
+            table = Table(header_style="bold")
+            for col in ("time (EAT)", "key", "client", "decision", "summary"):
+                table.add_column(col)
+            for e in entries:
+                table.add_row(e["created_at"].replace("T", " "), escape(e["key"]), escape(e["client"] or ""),
+                              e["decision"], escape(e["summary"]))
+            console.print(table)
+        return
     try:
         rows = server.history(status_, kind, since, limit=limit, full=full)
     except ValueError as exc:

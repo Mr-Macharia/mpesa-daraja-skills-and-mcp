@@ -16,7 +16,7 @@ import {
   timestamp, validateAmount,
 } from "./helpers.ts";
 import { parseScenarios, SANDBOX_PASSKEY, simulatorFetch, World } from "./simulator.ts";
-import { MemoryStore, OPEN_STATUSES, type RequestFilter, type RequestRecord, type Status, type Store } from "./store.ts";
+import { type ApprovalFilter, MemoryStore, OPEN_STATUSES, type RequestFilter, type RequestRecord, type Status, type Store } from "./store.ts";
 import { type Api, validate } from "./validation.ts";
 
 /** What callers see: SENDING (stored only) reads as UNKNOWN. */
@@ -643,6 +643,23 @@ export class Daraja {
         result: found ? { status: found.status, result_code: p.result_code ?? null, result_desc: p.result_desc ?? null,
           receipt: p.receipt ?? p.transaction_id ?? null } : null,
       };
+    }));
+  }
+
+  /**
+   * The append-only approval log, newest first: every payout guard decision. Phones inside the summary are
+   * masked unless full is true. Needs a store with listApprovals (MemoryStore has it).
+   */
+  async listApprovals(filter: ApprovalFilter = {}, full = false) {
+    if (!this.store.listApprovals) throw new Error("This store has no listApprovals; add it to use the approval log.");
+    for (const name of ["since", "until"] as const) {
+      const v = filter[name];
+      if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v))) throw new Error(`${name} must be Unix seconds, got ${JSON.stringify(v)}`);
+    }
+    const rows = await this.store.listApprovals(filter);
+    return rows.map((a) => ({
+      id: a.id, key: a.key, client: a.client, decision: a.decision, created_at: a.createdAt,
+      summary: full ? a.summary : a.summary.replace(/\b254[17]\d{8}\b/g, (m) => maskPhone(m) ?? ""),
     }));
   }
 

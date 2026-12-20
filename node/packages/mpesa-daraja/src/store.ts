@@ -45,6 +45,26 @@ export interface RequestFilter {
   limit?: number;
 }
 
+/** Payout guard decisions in the append-only approval log. over-budget: a human approved going over a budget. */
+export type ApprovalDecision = "refused" | "approved" | "auto-approved" | "over-budget";
+export const DECISIONS: readonly ApprovalDecision[] = ["refused", "approved", "auto-approved", "over-budget"];
+
+export interface ApprovalRecord {
+  /** Insertion order, set by the store. */
+  id: number;
+  key: string;
+  /** The remote client's name; null outside the MCP server. */
+  client: string | null;
+  /** The text shown to the human (or the payout summary when no prompt was needed). */
+  summary: string;
+  decision: ApprovalDecision;
+  /** Unix seconds, set by the store. */
+  createdAt: number;
+}
+
+/** listApprovals filter. since inclusive, until exclusive (Unix seconds). */
+export interface ApprovalFilter { since?: number; until?: number; key?: string; limit?: number }
+
 export interface LedgerRow { kind: string; amount: number; fee: number | null; createdAt: number }
 
 /** Budgeted payouts that count as spent, oldest first. since inclusive, until exclusive (Unix seconds). */
@@ -99,12 +119,17 @@ export interface Store {
   spent?(now?: number): Promise<Record<Period, number>>;
   /** Budgeted payouts that count as spent. Daraja.spend needs it. */
   ledger?(filter?: { since?: number; until?: number; kind?: string }): Promise<LedgerRow[]>;
+  /** Append one approval-log entry. Never update or delete entries. guardPayout writes when present. */
+  addApproval?(entry: { key: string; client: string | null; summary: string; decision: ApprovalDecision }): Promise<void>;
+  /** Approval-log entries newest first. Daraja.listApprovals needs it. */
+  listApprovals?(filter: ApprovalFilter): Promise<ApprovalRecord[]>;
 }
 
 export class MemoryStore implements Store {
   private requests = new Map<string, RequestRecord>();
   private index = new Map<string, string>();
   private results: { id: string; status: Status; parsed: Parsed }[] = [];
+  private approvals: ApprovalRecord[] = [];
 
   async getRequest(keyOrId: string) {
     const rec = this.requests.get(keyOrId) ?? this.requests.get(this.index.get(keyOrId) ?? "");
@@ -178,5 +203,22 @@ export class MemoryStore implements Store {
       .sort((a, b) => b.createdAt! - a.createdAt!)
       .slice(0, limit)
       .map((r) => structuredClone({ ...r, status: r.status === "SENDING" ? "UNKNOWN" : r.status }));
+  }
+
+  async addApproval(entry: { key: string; client: string | null; summary: string; decision: ApprovalDecision }) {
+    if (!DECISIONS.includes(entry.decision)) throw new Error(`Unknown decision ${JSON.stringify(entry.decision)}`);
+    const { key, client, summary, decision } = entry;
+    this.approvals.push({ id: this.approvals.length + 1, key, client, summary, decision, createdAt: Date.now() / 1000 });
+  }
+
+  async listApprovals(filter: ApprovalFilter = {}) {
+    const { since, until, key, limit = 100 } = filter;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("limit must be between 1 and 1000");
+    return this.approvals
+      .filter((a) => (key === undefined || a.key === key) && (since === undefined || a.createdAt >= since)
+        && (until === undefined || a.createdAt < until))
+      .reverse()
+      .slice(0, limit)
+      .map((a) => ({ ...a }));
   }
 }

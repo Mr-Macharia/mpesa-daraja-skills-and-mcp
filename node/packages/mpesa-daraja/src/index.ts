@@ -11,8 +11,8 @@ export {
   timestamp, UNTRUSTED_NOTE, validateAmount, wrapUntrusted,
 } from "./helpers.ts";
 export type { Parsed } from "./helpers.ts";
-export { checkFilter, ledgerRows, MemoryStore, OPEN_STATUSES } from "./store.ts";
-export type { LedgerRow, RequestFilter, RequestRecord, ReserveOptions, Status, Store } from "./store.ts";
+export { checkFilter, DECISIONS, ledgerRows, MemoryStore, OPEN_STATUSES } from "./store.ts";
+export type { ApprovalDecision, ApprovalFilter, ApprovalRecord, LedgerRow, RequestFilter, RequestRecord, ReserveOptions, Status, Store } from "./store.ts";
 export { INSTRUCTIONS, mpesaTools } from "./tools.ts";
 export type { AgentTool, JsonSchema, ToolOptions } from "./tools.ts";
 export { REQUIRED, validate } from "./validation.ts";

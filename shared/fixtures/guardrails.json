@@ -1,5 +1,5 @@
 {
-  "_doc": "Payout guardrails, checked in this order: read-only, live-money lock (production), then for a key not already sent (or last FAILED): allowlist (phones compared as 2547XXXXXXXX; null recipient skips it), approval threshold (amount > threshold asks the approver; none means refuse). expect: send | refuse (error contains `contains`) | duplicate (the stored request comes back, nothing is sent).",
+  "_doc": "Payout guardrails, checked in this order: read-only, live-money lock (production), then for a key not already sent (or last FAILED): allowlist (phones compared as 2547XXXXXXXX; null recipient skips it), approval threshold (amount > threshold asks the approver; none means refuse). expect: send | refuse (error contains `contains`) | duplicate (the stored request comes back, nothing is sent). daily_budget (optional): DARAJA_DAILY_BUDGET with an empty store, and the payout is a b2c (budgeted) kind. decision: the one approval-log entry the guard writes (refused | approved | auto-approved | over-budget), or null when it writes none (read-only, live-money lock, duplicate). over-budget means a human approved going over a budget.",
   "cases": [
     {
       "name": "sandbox payout, no limits",
@@ -12,7 +12,8 @@
       "recipient": "254712345678",
       "approver": null,
       "previous_status": null,
-      "expect": "send"
+      "expect": "send",
+      "decision": "auto-approved"
     },
     {
       "name": "production without the live-money switch",
@@ -26,7 +27,8 @@
       "approver": null,
       "previous_status": null,
       "expect": "refuse",
-      "contains": "DARAJA_ALLOW_LIVE_MONEY_MOVEMENT"
+      "contains": "DARAJA_ALLOW_LIVE_MONEY_MOVEMENT",
+      "decision": null
     },
     {
       "name": "production with the live-money switch",
@@ -39,7 +41,8 @@
       "recipient": "254712345678",
       "approver": null,
       "previous_status": null,
-      "expect": "send"
+      "expect": "send",
+      "decision": "auto-approved"
     },
     {
       "name": "read-only mode",
@@ -53,7 +56,8 @@
       "approver": null,
       "previous_status": null,
       "expect": "refuse",
-      "contains": "DARAJA_READ_ONLY"
+      "contains": "DARAJA_READ_ONLY",
+      "decision": null
     },
     {
       "name": "recipient on the allowlist",
@@ -69,7 +73,8 @@
       "recipient": "254712345678",
       "approver": null,
       "previous_status": null,
-      "expect": "send"
+      "expect": "send",
+      "decision": "auto-approved"
     },
     {
       "name": "recipient not on the allowlist",
@@ -85,7 +90,8 @@
       "approver": null,
       "previous_status": null,
       "expect": "refuse",
-      "contains": "DARAJA_ALLOWED_RECIPIENTS"
+      "contains": "DARAJA_ALLOWED_RECIPIENTS",
+      "decision": "refused"
     },
     {
       "name": "shortcode recipient on the allowlist",
@@ -100,7 +106,8 @@
       "recipient": "600001",
       "approver": null,
       "previous_status": null,
-      "expect": "send"
+      "expect": "send",
+      "decision": "auto-approved"
     },
     {
       "name": "reversal ignores the allowlist",
@@ -115,7 +122,8 @@
       "recipient": null,
       "approver": null,
       "previous_status": null,
-      "expect": "send"
+      "expect": "send",
+      "decision": "auto-approved"
     },
     {
       "name": "at the threshold",
@@ -128,7 +136,8 @@
       "recipient": "254712345678",
       "approver": null,
       "previous_status": null,
-      "expect": "send"
+      "expect": "send",
+      "decision": "auto-approved"
     },
     {
       "name": "above the threshold, approved",
@@ -141,7 +150,8 @@
       "recipient": "254712345678",
       "approver": "yes",
       "previous_status": null,
-      "expect": "send"
+      "expect": "send",
+      "decision": "approved"
     },
     {
       "name": "above the threshold, declined",
@@ -155,7 +165,8 @@
       "approver": "no",
       "previous_status": null,
       "expect": "refuse",
-      "contains": "not approved"
+      "contains": "not approved",
+      "decision": "refused"
     },
     {
       "name": "above the threshold, no approver",
@@ -169,7 +180,8 @@
       "approver": null,
       "previous_status": null,
       "expect": "refuse",
-      "contains": "needs approval"
+      "contains": "needs approval",
+      "decision": "refused"
     },
     {
       "name": "key already sent and accepted skips the checks",
@@ -184,7 +196,8 @@
       "recipient": "254712345678",
       "approver": null,
       "previous_status": "ACCEPTED",
-      "expect": "duplicate"
+      "expect": "duplicate",
+      "decision": null
     },
     {
       "name": "key with unknown outcome is not resent",
@@ -197,7 +210,8 @@
       "recipient": "254712345678",
       "approver": null,
       "previous_status": "UNKNOWN",
-      "expect": "duplicate"
+      "expect": "duplicate",
+      "decision": null
     },
     {
       "name": "key that failed is checked again",
@@ -211,7 +225,69 @@
       "approver": null,
       "previous_status": "FAILED",
       "expect": "refuse",
-      "contains": "needs approval"
+      "contains": "needs approval",
+      "decision": "refused"
+    },
+    {
+      "env": "sandbox",
+      "allow_live": false,
+      "read_only": false,
+      "threshold": null,
+      "allowlist": null,
+      "amount": 100,
+      "recipient": "254712345678",
+      "previous_status": null,
+      "name": "over the daily budget, approved",
+      "daily_budget": 50,
+      "approver": "yes",
+      "expect": "send",
+      "decision": "over-budget"
+    },
+    {
+      "env": "sandbox",
+      "allow_live": false,
+      "read_only": false,
+      "threshold": 50,
+      "allowlist": null,
+      "amount": 100,
+      "recipient": "254712345678",
+      "previous_status": null,
+      "name": "above the threshold and over the daily budget, approved",
+      "daily_budget": 50,
+      "approver": "yes",
+      "expect": "send",
+      "decision": "over-budget"
+    },
+    {
+      "env": "sandbox",
+      "allow_live": false,
+      "read_only": false,
+      "threshold": null,
+      "allowlist": null,
+      "amount": 100,
+      "recipient": "254712345678",
+      "previous_status": null,
+      "name": "over the daily budget, declined",
+      "daily_budget": 50,
+      "approver": "no",
+      "expect": "refuse",
+      "contains": "not approved",
+      "decision": "refused"
+    },
+    {
+      "env": "sandbox",
+      "allow_live": false,
+      "read_only": false,
+      "threshold": null,
+      "allowlist": null,
+      "amount": 100,
+      "recipient": "254712345678",
+      "previous_status": null,
+      "name": "within the daily budget",
+      "daily_budget": 500,
+      "approver": null,
+      "expect": "send",
+      "decision": "auto-approved"
     }
   ]
 }

@@ -368,3 +368,16 @@ def test_spend_table_json_csv(monkeypatch):
     lines = run("spend", "--csv").output.splitlines()
     assert lines[0] == "date,amount,fee,count,unknown_fee_count" and lines[1].endswith(",500,0,2,2")
     assert run("spend", "--since", "nope").exit_code != 0
+
+
+def test_history_approvals():
+    assert "No approval decisions" in run("history", "--approvals").output
+    server.state().add_approval("k [/b]", "over-budget", "Payout: KES 5,000 to 254712345678", "n8n")
+    server.state().add_approval("=cmd", "refused", "=SUM(A1)")
+    table = run("history", "--approvals")
+    assert table.exit_code == 0 and "k [/b]" in table.output and "2547****5678" in table.output
+    rows = json.loads(run("history", "--approvals", "--json", "--full").output)
+    assert [r["decision"] for r in rows] == ["refused", "over-budget"] and "254712345678" in rows[1]["summary"]
+    csv_out = run("history", "--approvals", "--csv").output
+    assert csv_out.startswith("id,created_at,key,client,decision,summary") and "'=SUM(A1)" in csv_out
+    assert run("history", "--approvals", "--status", "FAILED").exit_code == 1

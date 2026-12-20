@@ -4,7 +4,7 @@
  */
 
 import { normalizePhone } from "./helpers.ts";
-import type { RequestRecord, ReserveOptions, Status, Store } from "./store.ts";
+import type { ApprovalDecision, RequestRecord, ReserveOptions, Status, Store } from "./store.ts";
 
 /** Asked for payouts above approvalThreshold, with a one-line summary. Return true to send. */
 export type Approver = (summary: string) => boolean | Promise<boolean>;
@@ -131,23 +131,39 @@ export async function guardPayout(
 ): Promise<boolean> {
   const previous = await store.getRequest(key);
   if (previous && previous.status !== "FAILED") return false;
+  // Every decision below adds exactly one approval-log entry (when the store keeps one).
+  const log = async (decision: ApprovalDecision, text: string) => { await store.addApproval?.({ key, client: null, summary: text, decision }); };
   const list = allowed(g.allowedRecipients);
   if (list && recipient !== null && !list.has(recipient)) {
+    await log("refused", summary);
     throw new GuardrailError(`Refusing to pay ${recipient}: not in DARAJA_ALLOWED_RECIPIENTS. Nothing was sent.`);
   }
-  const threshold = g.approvalThreshold;
-  if (threshold !== undefined && threshold !== null && amount > threshold) {
-    await ask(g, `${summary} is above DARAJA_APPROVAL_THRESHOLD (KES ${threshold.toLocaleString("en-KE")}) and needs approval.`,
-      "Raise the threshold");
+  let decision: ApprovalDecision = "auto-approved";
+  let shown = summary;
+  try {
+    const threshold = g.approvalThreshold;
+    if (threshold !== undefined && threshold !== null && amount > threshold) {
+      shown = `${summary} is above DARAJA_APPROVAL_THRESHOLD (KES ${threshold.toLocaleString("en-KE")}) and needs approval.`;
+      await ask(g, shown, "Raise the threshold");
+      decision = "approved";
+    }
+    const limits = budgets(g);
+    if (limits && kind !== undefined && BUDGET_KINDS.includes(kind)) {
+      if (!store.spent) throw new GuardrailError("Budgets are set but this store has no spent(); nothing was sent.");
+      const spent = await store.spent();
+      const over = (["daily", "monthly"] as const).filter((p) => limits[p] !== undefined && spent[p] + amount > limits[p]!)
+        .map((p) => new BudgetExceededError(p, limits[p]!, spent[p], amount).message);
+      if (over.length) {
+        // One prompt names every budget it would exceed; the approval then covers them all.
+        shown = `${summary}: ${over.join(" ")}`;
+        await ask(g, shown, "Raise the budget");
+        decision = "over-budget";
+      }
+    }
+  } catch (exc) {
+    if (exc instanceof GuardrailError) await log("refused", shown);
+    throw exc;
   }
-  const limits = budgets(g);
-  if (!limits || kind === undefined || !BUDGET_KINDS.includes(kind)) return false;
-  if (!store.spent) throw new GuardrailError("Budgets are set but this store has no spent(); nothing was sent.");
-  const spent = await store.spent();
-  const over = (["daily", "monthly"] as const).filter((p) => limits[p] !== undefined && spent[p] + amount > limits[p]!)
-    .map((p) => new BudgetExceededError(p, limits[p]!, spent[p], amount).message);
-  if (!over.length) return false;
-  // One prompt names every budget it would exceed; the approval then covers them all.
-  await ask(g, `${summary}: ${over.join(" ")}`, "Raise the budget");
-  return true;
+  await log(decision, shown);
+  return decision === "over-budget";
 }

@@ -303,6 +303,26 @@ test("listRequests needs a store that has it", async () => {
   await assert.rejects(d.listRequests(), /no listRequests/);
 });
 
+test("listApprovals logs one decision per payout, masks phones and is append-only", async () => {
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK] });
+  const store = new MemoryStore();
+  const d = client(f, { store, approvalThreshold: 50, approve: () => true });
+  await d.b2cPayment({ ...PAYOUT, idempotencyKey: "a1" });
+  await d.b2cPayment({ ...PAYOUT, idempotencyKey: "a1" }); // duplicate: no entry
+  await d.b2cPayment({ ...PAYOUT, amount: 10, idempotencyKey: "a2" });
+  const rows = await d.listApprovals();
+  assert.deepEqual(rows.map((r) => [r.key, r.decision, r.client]), [["a2", "auto-approved", null], ["a1", "approved", null]]);
+  assert.ok(rows[1].summary.includes("2547****5678") && !rows[1].summary.includes("254712345678"));
+  assert.ok((await d.listApprovals({ key: "a1" }, true))[0].summary.includes("254712345678"));
+  (await store.listApprovals())[0].decision = "refused";
+  assert.equal((await store.listApprovals())[0].decision, "auto-approved");
+  assert.deepEqual(await d.listApprovals({ since: Date.now() / 1000 + 60 }), []);
+  await assert.rejects(d.listApprovals({ since: "today" as any }), /Unix seconds/);
+  await assert.rejects(store.listApprovals({ limit: 0 }), /limit/);
+  const bare = client(fake({}), { store: Object.assign(Object.create(store), { listApprovals: undefined }) });
+  await assert.rejects(bare.listApprovals(), /no listApprovals/);
+});
+
 const STATUS_ACK = { ConversationID: "AG_S", OriginatorConversationID: "oc-s", ResponseCode: "0" };
 const resultCb = (code: number, conv: string, ocid: string, params: Record<string, unknown> = {}) => ({ Result: {
   ResultType: 0, ResultCode: code, ResultDesc: "x", OriginatorConversationID: ocid, ConversationID: conv, TransactionID: "TX1",

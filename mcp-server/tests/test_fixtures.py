@@ -82,6 +82,8 @@ async def test_guardrails(case, monkeypatch):
     monkeypatch.setenv("DARAJA_READ_ONLY", "true" if case["read_only"] else "")
     monkeypatch.setenv("DARAJA_APPROVAL_THRESHOLD", "" if case["threshold"] is None else str(case["threshold"]))
     monkeypatch.setenv("DARAJA_ALLOWED_RECIPIENTS", ",".join(case["allowlist"] or []))
+    monkeypatch.setenv("DARAJA_DAILY_BUDGET", str(case.get("daily_budget") or ""))
+    monkeypatch.delenv("DARAJA_MONTHLY_BUDGET", raising=False)
     c = make_client(env=case["env"], allow_live_money_movement=case["allow_live"])
     if case["previous_status"]:
         server.state().save_request("key-1", "b2c", case["previous_status"], {}, [])
@@ -89,7 +91,8 @@ async def test_guardrails(case, monkeypatch):
     token = server.APPROVER.set(None if answer is None else (lambda _summary: answer))
     try:
         server._guard_money(c)
-        await server._guard_payout(None, "key-1", case["amount"], case["recipient"], "Payout")
+        await server._guard_payout(None, "key-1", case["amount"], case["recipient"], "Payout",
+                                   "b2c" if "daily_budget" in case else None)
         previous = server.state().get_request("key-1")
         got = "duplicate" if previous and previous.status != "FAILED" else "send"
         assert got == case["expect"]
@@ -98,6 +101,9 @@ async def test_guardrails(case, monkeypatch):
         assert case["contains"] in str(exc)
     finally:
         server.APPROVER.reset(token)
+    log = server.state().list_approvals()
+    assert [e["decision"] for e in log] == ([case["decision"]] if case["decision"] else [])
+    assert all(e["key"] == "key-1" and e["summary"].startswith("Payout") for e in log)
 
 
 HISTORY = load("history.json")
