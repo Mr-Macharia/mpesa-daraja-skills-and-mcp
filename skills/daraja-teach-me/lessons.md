@@ -60,6 +60,7 @@ mpesa pay stk 2547XXXXXXXX 10     # [mpesa_stk_push_and_wait]
 The learner approves on the phone.
 **Read it.** `CheckoutRequestID` (the handle for this payment), then the final status and receipt.
 **Check.** "Why whole shillings only?" (Daraja rejects fractions.) Note: sandbox may reject very small amounts with code 2, and sometimes answers 9999 "retry later"; retry with the same `--key`.
+**Check it.** `mpesa learn check C1 --url http://localhost:<port>`: their `/stk` handler records `SUCCESS` only on `ResultCode` 0 (see [The receiver contract](#the-receiver-contract-for-mpesa-learn-check)).
 
 ### C2 STK Query
 **Idea.** If the callback is late or lost, ask Daraja directly with the `CheckoutRequestID`.
@@ -73,6 +74,7 @@ The learner approves on the phone.
 
 **Try it.** `[mpesa_c2b_register_urls]`, then `[mpesa_c2b_simulate]` (sandbox only).
 **Check.** "A payment arrives with an account number you don't know. What do you do?" (Store it as unmatched and resolve it; never drop it.)
+**Check it.** `mpesa learn check C3 --url http://localhost:<port>`: their `/c2b/validation` rejects an unknown account reference with `C2B00012`.
 
 ### C4 Dynamic QR
 **Idea.** A QR code that encodes your till and an amount; the customer scans it in the M-Pesa app.
@@ -104,6 +106,7 @@ mpesa pay stk 2547XXXXXXXX 10      # terminal 2
 
 **Try it.** POST the same sample callback twice to their receiver (or reason through it with a tiny table).
 **Check.** "Which column gets a UNIQUE constraint?" (The M-Pesa receipt, and the `CheckoutRequestID`.)
+**Check it.** `mpesa learn check K3 --url http://localhost:<port>`: the same callback posted twice leaves one record.
 
 ## P. Paying out
 
@@ -123,6 +126,7 @@ send ─▶ no answer ─▶ UNKNOWN ─▶ Transaction Status ─▶ paid? stop
 ```
 
 **Check.** "The network dropped after you sent a KES 5,000 B2C. Your colleague wants to click Send again. What do you say?"
+**Check it.** `mpesa learn check P2 --url http://localhost:<port>`: a queue timeout on `/b2c/timeout` is recorded `UNKNOWN`, and no B2C is resent to the simulator URL the check prints.
 
 ### P3 B2B
 **Idea.** Business to business: paying a Paybill or Till, or topping up your own B2C account. Daraja's field is spelled `RecieverIdentifierType`; keep that spelling.
@@ -154,3 +158,16 @@ Teach from `daraja-payment-design`; these lessons are the guided tour.
 - **D2 The ledger**: integer shillings, unique receipts, raw events, never edit money in place. Have them sketch the `payments` table. Check: "How do you record a refund?"
 - **D3 Reconciliation**: daily match against Safaricom's records into matched, orphan at Safaricom, orphan in ledger, mismatch. Check: "Money arrived with no order. Which bucket?"
 - **D4 Going live**: hand over to the `daraja-go-live` skill and walk its seven steps; run `check_integration.py` on their code. Check: "What's the one real-money test before launch?"
+
+## The receiver contract for `mpesa learn check`
+
+The learner's receiver runs on `http://localhost` and serves:
+
+| Route | Receives | Replies |
+|---|---|---|
+| `POST /stk` | STK callback | 200 |
+| `POST /c2b/validation` | C2B validation | `{"ResultCode": "C2B00012", ...}` to reject, `"0"` to accept |
+| `POST /b2c/timeout` | B2C QueueTimeOut | 200 |
+| `GET /records/<id>` | | `{"status": "SUCCESS" \| "FAILED" \| "UNKNOWN" \| "PENDING", "count": n}`, 404 if none |
+
+`<id>` is the `CheckoutRequestID` (STK) or `OriginatorConversationID` (B2C). Exit code 0 means every check passed; a failure prints a hint naming the rule that was broken.

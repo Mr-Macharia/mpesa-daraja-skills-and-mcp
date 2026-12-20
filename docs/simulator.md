@@ -76,6 +76,10 @@ Phones must be `2547…`. Unknown outcomes or keys stop the simulator with the r
 
 Tests can also send the header `X-Daraja-Sim-Scenario: <name>` (case-sensitive). The order is header, then file rule, then magic phone, then success. Python and Node share these rules in [shared/fixtures/scenarios.json](../shared/fixtures/scenarios.json).
 
+## Checking your own receiver
+
+`mpesa learn check <C1|K3|P2|C3> --url http://localhost:<port>` posts simulated callbacks to your receiver and reads back what it recorded through `GET /records/<id>`. The routes it expects are in [the receiver contract](../skills/daraja-teach-me/lessons.md#the-receiver-contract-for-mpesa-learn-check). For P2 it starts its own simulator and prints the URL; any B2C your app sends there during the check counts as a resend.
+
 ## Node, in process
 
 The Node library runs the same world inside your process, with no server: `new Daraja({ env: "simulator", ... })`. See [the Node README](../node/packages/mpesa-daraja/README.md#simulator).

@@ -1100,7 +1100,41 @@ def upgrade() -> None:
     raise typer.Exit(subprocess.run(cmd).returncode)
 
 
+learn_app = typer.Typer(help="Check your own code against a lesson (daraja-teach-me).", no_args_is_help=True)
+
+
+@learn_app.command("check")
+def learn_check(
+    lesson: Annotated[str, typer.Argument(help="Lesson: C1, K3, P2 or C3.")],
+    url: Annotated[str, typer.Option(help="Your receiver's base URL on http://localhost.")],
+    wait: Annotated[float, typer.Option(help="P2: seconds to watch for a resent payout.")] = 3.0,
+) -> None:
+    """Post simulated callbacks to your receiver and check what it recorded. Exit 0 pass, 1 fail, 2 error."""
+    from . import exercises
+    from .simulator import Simulator
+
+    sim = None
+    if lesson.upper() == "P2":
+        sim = Simulator(port=0).start()
+        console.print(f"Simulator for this check: {sim.url} (point your app's Daraja base URL here)")
+    try:
+        results = exercises.run_check(lesson, url, wait, **({"sim": sim} if sim else {}))
+    except ValueError as exc:
+        err.print(f"[red]✗[/] {escape(str(exc))}")
+        raise typer.Exit(2) from None
+    except exercises.Unreachable:
+        err.print(f"[red]✗[/] Could not reach your receiver at {escape(url)}. Is it running?")
+        raise typer.Exit(2) from None
+    finally:
+        if sim:
+            sim.stop()
+    for r in results:
+        console.print(f"[green]✓[/] {r.name}" if r.passed else f"[red]✗[/] {r.name}\n  [dim]Hint:[/] {escape(r.hint)}")
+    raise typer.Exit(0 if all(r.passed for r in results) else 1)
+
+
 app.add_typer(pay_app, name="pay", rich_help_panel="Payments")
+app.add_typer(learn_app, name="learn", rich_help_panel="Tools")
 app.add_typer(skills_app, name="skills", rich_help_panel="Tools")
 
 

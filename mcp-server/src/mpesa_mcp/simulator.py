@@ -511,6 +511,7 @@ class Simulator:
                  callback_delay: float = 2.0):
         sim = self
         self.world, self.callback_delay = world or World(), callback_delay
+        self.requests: list[tuple[str, str]] = []  # (method, path), no bodies; read by `mpesa learn check`
 
         class Handler(BaseHTTPRequestHandler):
             def _reply(self, status: int, body: dict[str, Any] | None) -> None:
@@ -528,12 +529,14 @@ class Simulator:
                     self._reply(HTTP_STATUS.get(exc.code, 400), exc.body if exc.code else None)
 
             def do_GET(self):  # noqa: N802 (http.server API)
+                sim.requests.append(("GET", urlsplit(self.path).path))
                 if urlsplit(self.path).path == "/oauth/v1/generate":
                     self._handle(lambda: sim.world.issue_token(self.headers.get("Authorization")))
                 else:
                     self._reply(404, {"errorCode": "404.001.01", "errorMessage": f"Not simulated yet: {self.path}"})
 
             def do_POST(self):  # noqa: N802
+                sim.requests.append(("POST", urlsplit(self.path).path))
                 self._handle(self._post)
 
             def _post(self) -> dict[str, Any]:

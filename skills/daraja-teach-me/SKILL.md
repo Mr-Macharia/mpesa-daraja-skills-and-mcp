@@ -77,6 +77,10 @@ Suggested paths:
 - **"I want to understand it properly"**: everything in order, then G.
 - **"Never coded"**: F1, F2, C1 with the `mpesa` CLI only, then K1. Skip the code until they ask.
 
+## Checked exercises
+
+At the end of C1, K3, P2 and C3, offer a check of the learner's own code: `mpesa learn check <lesson> --url http://localhost:<port>`. It posts simulated callbacks to their receiver and reports pass or fail with a hint. Their receiver must follow [the receiver contract](lessons.md#the-receiver-contract-for-mpesa-learn-check). On a failure, teach the rule the hint names, then let them fix it and run the check again.
+
 ## When the learner wants to build for real
 
 Hand over to the recipe or API skill and say which: `daraja-checkout`, `daraja-payouts`, `daraja-paybill-collections`, `daraja-recurring-billing`, `daraja-agent-storefront`, or the per-API skills routed from `mpesa-daraja`. Point them at `daraja-payment-design` before they go live, and `daraja-go-live` to go live.
