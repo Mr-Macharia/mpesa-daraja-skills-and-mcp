@@ -83,8 +83,9 @@ class Gateway:
     """ASGI front door: health check, Daraja callbacks, then the MCP app for the caller's token scope."""
 
     def __init__(self, apps: dict, clients: dict[bytes, Client], callback_token: str | None = None, store=None,
-                 callback_ips: list | None = None):
+                 callback_ips: list | None = None, verify_above: int | None = None):
         self.callback_ips = callback_ips or []
+        self.verify_above = verify_above
         self.apps, self.clients = apps, clients
         self.callback_prefix = f"/cb/{callback_token}/" if callback_token else None
         self.store = store
@@ -151,7 +152,7 @@ class Gateway:
             payload = json.loads(data or b"{}")
         except json.JSONDecodeError:
             return await _reply(send, 400, {"error": "not JSON"})
-        record_callback(self.store, path[len(prefix) - 1:], payload)
+        record_callback(self.store, path[len(prefix) - 1:], payload, self.verify_above)
         return await _reply(send, 200, _ack_for(path, payload))
 
 
@@ -163,10 +164,12 @@ async def _reply(send, status: int, body: dict, headers: list | None = None) -> 
 
 
 def build_app(host: str = "127.0.0.1"):
+    from . import helpers
     from .receiver import callback_ips_from_env
 
     clients = load_clients()  # before touching the environment, so a refused start changes nothing
     callback_ips = callback_ips_from_env()
+    verify_above = helpers.parse_verify_above(os.environ.get("DARAJA_VERIFY_ABOVE"))
     for key, value in HOSTED_DEFAULTS.items():
         if not os.environ.get(key, "").strip():
             os.environ[key] = value
@@ -183,7 +186,7 @@ def build_app(host: str = "127.0.0.1"):
     callback_token = os.environ.get("DARAJA_CALLBACK_TOKEN", "").strip() or None
     if callback_token and len(callback_token) < 16:
         raise RuntimeError("DARAJA_CALLBACK_TOKEN needs 16+ random characters")
-    return Gateway(apps, clients, callback_token, server.state(), callback_ips)
+    return Gateway(apps, clients, callback_token, server.state(), callback_ips, verify_above)
 
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:

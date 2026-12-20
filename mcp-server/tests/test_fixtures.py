@@ -196,3 +196,20 @@ def test_callback_ips_invalid(bad):
 
     with pytest.raises(RuntimeError, match="DARAJA_CALLBACK_IPS"):
         parse_callback_ips(bad)
+
+
+@named(load("verify.json")["cases"])
+def test_stk_verdict(case):
+    got = helpers.stk_verdict(case["threshold"], case["callback_amount"], case["stored_amount"], case["query_code"])
+    assert got == {"status": case["status"], "reason": case["reason"]}
+
+
+@pytest.mark.parametrize("text", list(load("verify.json")["valid"]))
+def test_verify_above_valid(text):
+    assert helpers.parse_verify_above(text) == load("verify.json")["valid"][text]
+
+
+@pytest.mark.parametrize("bad", load("verify.json")["invalid"])
+def test_verify_above_invalid(bad):
+    with pytest.raises(RuntimeError, match="DARAJA_VERIFY_ABOVE"):
+        helpers.parse_verify_above(bad)

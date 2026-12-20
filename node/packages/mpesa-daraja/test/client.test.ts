@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 import { Daraja, DarajaError, MemoryStore, mpesaTools, UNTRUSTED_NOTE } from "../src/index.ts";
 import { mpesaAiTools } from "../src/ai.ts";
@@ -524,4 +524,77 @@ test("callbackIps refuses other sources before storing anything", async () => {
 
 test("the simulator ignores callbackIps", () => {
   assert.doesNotThrow(() => new Daraja({ env: "simulator", consumerKey: "", consumerSecret: "", callbackIps: "1.2.3" }));
+});
+
+// ---------------------------------------------------------------- verifyAbove (DARAJA_VERIFY_ABOVE)
+
+const paidCb = (amount: unknown) => ({ Body: { stkCallback: { MerchantRequestID: "m1", CheckoutRequestID: "ws_CO_1", ResultCode: 0,
+  ResultDesc: "ok", CallbackMetadata: { Item: [{ Name: "Amount", Value: amount }, { Name: "MpesaReceiptNumber", Value: "NLJ7RT61SV" }] } } } });
+const PUSH = { phone: "0712345678", accountReference: "a" };
+
+test("verifyAbove: STK amount stored, budgets untouched; bad setting refused", async () => {
+  const d = client(fake({ "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK] }));
+  await d.stkPush({ ...PUSH, amount: 7, idempotencyKey: "v-1" });
+  assert.equal((await d.store.getRequest("v-1"))?.amount, 7);
+  assert.deepEqual(await d.store.spent!(), { daily: 0, monthly: 0 });
+  assert.throws(() => client(fake({}), { verifyAbove: "1.5" }), /DARAJA_VERIFY_ABOVE/);
+});
+
+test("verifyAbove: below the threshold or off, the callback is trusted", async () => {
+  const f = fake({ "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK] });
+  assert.equal((await client(f, { verifyAbove: 100 }).handleCallback(paidCb(99))).status, "SUCCESS");
+  assert.equal((await client(f).handleCallback(paidCb(5000))).status, "SUCCESS");
+});
+
+test("verifyAbove: pending until STK Query confirms", async () => {
+  const f = fake({ "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK],
+    "/mpesa/stkpushquery/v1/query": [() => [500, { errorCode: "500.001.1001" }], () => [200, { ResultCode: "0" }]] });
+  const d = client(f, { verifyAbove: "100" });
+  await d.stkPush({ ...PUSH, amount: 500, idempotencyKey: "v-2" });
+  const { status, parsed, ack } = await d.handleCallback(paidCb(500));
+  assert.equal(status, "ACCEPTED");
+  assert.deepEqual(ack, { ResultCode: 0, ResultDesc: "Accepted" });
+  assert.equal(parsed.verification.status, "pending");
+  assert.equal((await d.getResult("v-2")).status, "ACCEPTED"); // still processing
+  const out = await d.getResult("v-2");
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(out.receipt, "NLJ7RT61SV");
+  assert.equal((await d.store.latestResult(["ws_CO_1"]))?.parsed.verification.status, "confirmed");
+});
+
+test("verifyAbove: amount mismatch is UNKNOWN without a query", async () => {
+  const f = fake({ "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK], "/mpesa/stkpushquery/v1/query": () => [200, { ResultCode: "0" }] });
+  const d = client(f, { verifyAbove: 100 });
+  await d.stkPush({ ...PUSH, amount: 150, idempotencyKey: "v-3" });
+  const warn = mock.method(console, "warn", () => {});
+  const { status, parsed } = await d.handleCallback(paidCb(1500));
+  warn.mock.restore();
+  assert.equal(status, "UNKNOWN");
+  assert.deepEqual(parsed.verification, { status: "mismatch", reason: "amount_mismatch", threshold: 100, stored_amount: 150, callback_amount: 1500 });
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal((await d.getResult("v-3")).status, "UNKNOWN");
+  assert.equal(f.of("/mpesa/stkpushquery/v1/query").length, 0);
+});
+
+test("verifyAbove: no stored amount; query disagreeing via stkQuery", async () => {
+  const warn = mock.method(console, "warn", () => {});
+  const f = fake({ "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK],
+    "/mpesa/stkpushquery/v1/query": () => [200, { ResultCode: "1032", ResultDesc: "cancelled" }] });
+  assert.equal((await client(f, { verifyAbove: 100 }).handleCallback(paidCb(500))).parsed.verification.reason, "no_stored_amount");
+  const d = client(f, { verifyAbove: 100 });
+  await d.stkPush({ ...PUSH, amount: 500, idempotencyKey: "v-4" });
+  await d.handleCallback(paidCb(500));
+  assert.equal((await d.stkQuery("ws_CO_1")).status, "UNKNOWN");
+  assert.equal((await d.store.getRequest("v-4"))?.status, "UNKNOWN");
+  assert.equal((await d.store.latestResult(["ws_CO_1"]))?.parsed.verification.reason, "query_disagrees");
+  warn.mock.restore();
+});
+
+test("verifyAbove: stkPushAndWait does not stop on a pending result", async () => {
+  const f = fake({ "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK], "/mpesa/stkpushquery/v1/query": () => [200, { ResultCode: "0" }] });
+  const d = client(f, { verifyAbove: 100 });
+  setTimeout(() => d.handleCallback(paidCb(500)), 5);
+  const out = await d.stkPushAndWait({ ...PUSH, amount: 500 });
+  assert.equal(out.status, "SUCCESS");
+  assert.ok(f.of("/mpesa/stkpushquery/v1/query").length >= 1);
 });

@@ -90,6 +90,8 @@ DARAJA_MCP_TOKENS="n8n:pay:<token>,alice:read:<token>"
 
 Set `DARAJA_CALLBACK_IPS` to the IPs or CIDR ranges Safaricom posts callbacks from (ask Safaricom or check the Daraja portal; this kit does not ship a list). Callbacks from anywhere else get 403, are logged, and change nothing. Behind Caddy the connecting address is the proxy's, so the server reads the **last** `X-Forwarded-For` entry, but only when the connecting address is loopback or private. Caddy sets that header by default. Leave the setting empty to accept callbacks from anywhere; the callback token still protects the URL.
 
+Set `DARAJA_VERIFY_ABOVE` (whole KES) so a forged or altered callback can't mark a large STK payment paid. A successful STK callback at or above it stays `ACCEPTED` until STK Query confirms it and its amount equals the amount you sent; otherwise the request becomes `UNKNOWN` with a `verification` block saying why, and a warning is logged. The query runs when the result is read, so the callback is still acknowledged at once.
+
 ## Checklist
 
 - [ ] `.env` is not committed and is readable only by you.

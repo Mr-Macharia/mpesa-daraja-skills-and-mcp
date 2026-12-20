@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import helpers, settings, validation
 from .client import Config, DarajaClient, DarajaError
+from .receiver import pending_verification, verification
 from .store import (
     ACCEPTED,
     BUDGET_KINDS,
@@ -630,7 +631,8 @@ async def get_result(id: str, refresh: bool = True) -> Outcome:
     st = state()
     rec = st.get_request(id)
     if rec:
-        if rec.kind == "stk" and rec.status in OPEN_STATUSES and refresh and not st.latest_result([rec.key, *rec.ids]):
+        found = st.latest_result([rec.key, *rec.ids])
+        if rec.kind == "stk" and rec.status in OPEN_STATUSES and refresh and (not found or pending_verification(found)):
             checkout = (rec.response.get("_ids") or _ids_from(rec.response)).get("checkout_request_id")
             if checkout:
                 await _stk_query_once(checkout)  # stores the result if final
@@ -769,7 +771,21 @@ async def _stk_query_once(checkout_request_id: str) -> tuple[dict[str, Any] | No
     parsed = {"kind": "stk", "source": "stk_query", "success": code == "0", "result_code": code,
               "result_desc": resp.get("ResultDesc"), "checkout_request_id": checkout_request_id,
               "merchant_request_id": resp.get("MerchantRequestID"), "explanation": helpers.explain_code(code)}
-    state().add_result(helpers.correlation_ids(parsed), SUCCESS if code == "0" else FAILED, parsed)
+    status = SUCCESS if code == "0" else FAILED
+    known = state().latest_result([checkout_request_id])
+    if pending_verification(known):  # a large STK callback waiting for this answer (DARAJA_VERIFY_ABOVE)
+        callback, ver = known[1], known[1]["verification"]
+        verdict = helpers.stk_verdict(ver["threshold"], ver["callback_amount"], ver["stored_amount"], code)
+        status = verdict["status"]
+        parsed = {**callback, "success": status == SUCCESS,
+                  "verification": verification(verdict, ver["threshold"], ver["stored_amount"], ver["callback_amount"]),
+                  "query": {"result_code": code, "result_desc": resp.get("ResultDesc")}}
+        if status == UNKNOWN:
+            log.warning("STK callback %s flagged (query_disagrees): STK Query returned %s",
+                        checkout_request_id, code)
+            parsed["note"] = ("Not trusted: STK Query does not confirm this callback. Do not resend or deliver; "
+                              "check the receipt in the M-Pesa portal or with Transaction Status.")
+    state().add_result(helpers.correlation_ids(parsed), status, parsed)
     return parsed, resp
 
 
@@ -790,7 +806,8 @@ async def _stk_push(phone, amount, account_reference, description, transaction_t
         "AccountReference": account_reference[:12],
         "TransactionDesc": description[:13],
     }
-    return await _send_once("stk", key, lambda: _post(c, "/mpesa/stkpush/v1/processrequest", body))
+    return await _send_once("stk", key, lambda: _post(c, "/mpesa/stkpush/v1/processrequest", body),
+                            amount=body["Amount"])  # kept for DARAJA_VERIFY_ABOVE; stk is not budgeted
 
 
 @tool(MOVES_MONEY, "stk")
@@ -841,7 +858,8 @@ async def stk_push_and_wait(
     deadline = started + min(max(timeout_s, 10), STK_WAIT_MAX_S)
     next_query = started + STK_QUERY_AFTER_S
     while time.monotonic() < deadline:
-        if st.latest_result([checkout]):
+        found = st.latest_result([checkout])
+        if found and not pending_verification(found):
             break
         if time.monotonic() >= next_query:
             if (await _stk_query_once(checkout))[0]:
@@ -866,7 +884,8 @@ async def stk_query(checkout_request_id: str) -> Outcome:
         return _outcome(None, "stk", status, ids, parsed, parsed=parsed)
     parsed, reply = await _stk_query_once(checkout_request_id)
     if parsed:
-        return _outcome(None, "stk", SUCCESS if parsed["success"] else FAILED, ids, parsed, parsed=parsed)
+        status = state().latest_result([checkout_request_id])[0]  # UNKNOWN when a verification failed
+        return _outcome(None, "stk", status, ids, parsed, parsed=parsed)
     detail = reply.get("errorMessage") if isinstance(reply, dict) else None
     return Outcome(
         status=ACCEPTED, ids=ids, raw=reply if isinstance(reply, dict) else {"response": reply},

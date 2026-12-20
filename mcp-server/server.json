@@ -93,6 +93,12 @@
           "isSecret": false
         },
         {
+          "name": "DARAJA_VERIFY_ABOVE",
+          "description": "Whole KES: STK success callbacks at or above this stay ACCEPTED until STK Query and the sent amount confirm them",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "DARAJA_TOOLSETS",
           "description": "Comma list: stk,c2b,payouts,ops,qr,ratiba,billmanager",
           "isRequired": false,

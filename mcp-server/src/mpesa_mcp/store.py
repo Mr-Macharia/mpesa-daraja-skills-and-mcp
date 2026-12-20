@@ -86,6 +86,7 @@ class RequestRecord:
     attempts: int
     response: dict[str, Any]
     ids: list[str]
+    amount: int | None = None
 
 
 class Store:
@@ -122,15 +123,15 @@ class Store:
     def get_request(self, key_or_id: str) -> RequestRecord | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT key, kind, status, attempts, response FROM requests WHERE key = ? "
-                "UNION SELECT r.key, r.kind, r.status, r.attempts, r.response FROM requests r "
+                "SELECT key, kind, status, attempts, response, amount FROM requests WHERE key = ? "
+                "UNION SELECT r.key, r.kind, r.status, r.attempts, r.response, r.amount FROM requests r "
                 "JOIN request_ids i ON i.key = r.key WHERE i.id = ?",
                 (key_or_id, key_or_id),
             ).fetchone()
             if not row:
                 return None
             ids = [r[0] for r in self._db.execute("SELECT id FROM request_ids WHERE key = ?", (row[0],))]
-        return RequestRecord(row[0], row[1], row[2], row[3], json.loads(row[4] or "{}"), ids)
+        return RequestRecord(row[0], row[1], row[2], row[3], json.loads(row[4] or "{}"), ids, row[5])
 
     def _spent(self, now: float) -> dict[str, int]:
         out = {}

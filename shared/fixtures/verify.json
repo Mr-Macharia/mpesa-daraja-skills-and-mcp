@@ -1,0 +1,18 @@
+{
+  "_doc": "DARAJA_VERIFY_ABOVE checks for successful STK callbacks. Each case: threshold (null = off), callback amount, stored request amount, STK Query ResultCode (null = not queried or still processing), and the expected status and reason. Successes at or above the threshold need a matching stored amount and a query code of \"0\". 'invalid' lists setting texts that must be refused; 'valid' maps texts to the parsed threshold.",
+  "cases": [
+    {"name": "off", "threshold": null, "callback_amount": 5000, "stored_amount": null, "query_code": null, "status": "SUCCESS", "reason": "not_required"},
+    {"name": "below threshold", "threshold": 1000, "callback_amount": 999, "stored_amount": 1, "query_code": null, "status": "SUCCESS", "reason": "not_required"},
+    {"name": "equal is checked, pending", "threshold": 1000, "callback_amount": 1000, "stored_amount": 1000, "query_code": null, "status": "ACCEPTED", "reason": "pending_verification"},
+    {"name": "string and float amounts match", "threshold": 1000, "callback_amount": "1500.0", "stored_amount": 1500, "query_code": null, "status": "ACCEPTED", "reason": "pending_verification"},
+    {"name": "amount mismatch", "threshold": 1000, "callback_amount": 1500, "stored_amount": 15, "query_code": null, "status": "UNKNOWN", "reason": "amount_mismatch"},
+    {"name": "mismatch wins over query", "threshold": 1000, "callback_amount": 1500, "stored_amount": 15, "query_code": "0", "status": "UNKNOWN", "reason": "amount_mismatch"},
+    {"name": "missing callback amount", "threshold": 1000, "callback_amount": null, "stored_amount": 1500, "query_code": null, "status": "UNKNOWN", "reason": "amount_mismatch"},
+    {"name": "fractional callback amount", "threshold": 1000, "callback_amount": 1500.5, "stored_amount": 1500, "query_code": null, "status": "UNKNOWN", "reason": "amount_mismatch"},
+    {"name": "no stored amount", "threshold": 1000, "callback_amount": 1500, "stored_amount": null, "query_code": null, "status": "UNKNOWN", "reason": "no_stored_amount"},
+    {"name": "query confirms", "threshold": 1000, "callback_amount": 1500, "stored_amount": 1500, "query_code": "0", "status": "SUCCESS", "reason": null},
+    {"name": "query disagrees", "threshold": 1000, "callback_amount": 1500, "stored_amount": 1500, "query_code": "1032", "status": "UNKNOWN", "reason": "query_disagrees"}
+  ],
+  "valid": {"": null, "  ": null, "1000": 1000, " 1 ": 1},
+  "invalid": ["0", "-5", "1.5", "abc", "1e3"]
+}

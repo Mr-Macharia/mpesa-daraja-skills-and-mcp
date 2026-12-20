@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import {
   callbackSourceAllowed, parseCallbackIps, correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
-  stkPassword, timestamp, validate, validateAmount, wrapUntrusted,
+  parseVerifyAbove, stkPassword, stkVerdict, timestamp, validate, validateAmount, wrapUntrusted,
 } from "../src/index.ts";
 import { MAGIC_PHONES, OUTCOMES, parseScenarios, SANDBOX_PASSKEY, STARTING_WALLET, World } from "../src/simulator.ts";
 
@@ -193,4 +193,13 @@ describe("callback IPs", () => {
     test(c.name, () => assert.equal(callbackSourceAllowed(parseCallbackIps(c.allowlist), c.peer, c.forwarded_for), c.allowed));
   }
   for (const bad of data.invalid) test(`invalid ${bad}`, () => assert.throws(() => parseCallbackIps(bad), /DARAJA_CALLBACK_IPS/));
+});
+
+describe("verify above", () => {
+  const data = load("verify.json");
+  for (const c of data.cases) {
+    test(c.name, () => assert.deepEqual(stkVerdict(c.threshold, c.callback_amount, c.stored_amount, c.query_code), { status: c.status, reason: c.reason }));
+  }
+  for (const [text, want] of Object.entries(data.valid)) test(`valid '${text}'`, () => assert.equal(parseVerifyAbove(text), want ?? undefined));
+  for (const bad of data.invalid) test(`invalid ${bad}`, () => assert.throws(() => parseVerifyAbove(bad), /DARAJA_VERIFY_ABOVE/));
 });

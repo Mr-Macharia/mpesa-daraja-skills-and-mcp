@@ -232,6 +232,47 @@ CORRELATION_FIELDS = (
 )
 
 
+def parse_verify_above(text: str | None) -> int | None:
+    """DARAJA_VERIFY_ABOVE: whole KES at or above which STK successes are verified. Empty means off."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    if not text.isdigit() or int(text) < 1:
+        raise RuntimeError(f"DARAJA_VERIFY_ABOVE must be a whole number of shillings of at least 1, not {text!r}")
+    return int(text)
+
+
+def _whole(value: Any) -> int | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(number) if number.is_integer() else None
+
+
+def stk_verdict(threshold: int | None, callback_amount: Any, stored_amount: Any,
+                query_code: str | int | None = None) -> dict[str, Any]:
+    """Status for a successful STK callback under DARAJA_VERIFY_ABOVE: {"status", "reason"}.
+
+    Below the threshold (or with it off) the callback is trusted. At or above it, the callback
+    amount must equal the stored request amount and STK Query must return ResultCode 0;
+    until the query answers the request stays ACCEPTED.
+    """
+    amount = _whole(callback_amount)
+    if threshold is None or (amount is not None and amount < threshold):
+        return {"status": "SUCCESS", "reason": "not_required"}
+    stored = _whole(stored_amount)
+    if stored is None and amount is not None:
+        return {"status": "UNKNOWN", "reason": "no_stored_amount"}
+    if amount is None or amount != stored:
+        return {"status": "UNKNOWN", "reason": "amount_mismatch"}
+    if query_code is None:
+        return {"status": "ACCEPTED", "reason": "pending_verification"}
+    if str(query_code) == "0":
+        return {"status": "SUCCESS", "reason": None}
+    return {"status": "UNKNOWN", "reason": "query_disagrees"}
+
+
 def correlation_ids(parsed: dict[str, Any]) -> list[str]:
     """Every ID in a parsed callback that a stored request might be indexed under."""
     return [str(parsed[f]) for f in CORRELATION_FIELDS if parsed.get(f)]

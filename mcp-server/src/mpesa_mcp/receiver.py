@@ -20,7 +20,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import forward, helpers
-from .store import FAILED, SUCCESS, UNKNOWN, Store
+from .store import ACCEPTED, FAILED, SUCCESS, UNKNOWN, Store
 
 log = logging.getLogger("mpesa_mcp.receiver")
 
@@ -94,8 +94,41 @@ def _ack_for(path: str, payload: dict) -> dict:
     return {"ResultCode": 0, "ResultDesc": "Accepted"}
 
 
-def record_callback(store: Store, path: str, payload: dict) -> dict:
-    """Parse a callback and store it. Returns the parsed form."""
+def verification(verdict: dict, threshold: int, stored_amount, callback_amount) -> dict:
+    """The `verification` block stored on an STK result checked under DARAJA_VERIFY_ABOVE."""
+    status = {SUCCESS: "confirmed", ACCEPTED: "pending"}.get(verdict["status"], "mismatch")
+    return {"status": status, "reason": verdict["reason"], "threshold": threshold,
+            "stored_amount": stored_amount, "callback_amount": callback_amount}
+
+
+def pending_verification(found: tuple[str, dict] | None) -> bool:
+    """True when a stored result is an STK success still waiting for its STK Query check."""
+    return bool(found) and found[0] == ACCEPTED and (found[1].get("verification") or {}).get("status") == "pending"
+
+
+def _verify_stk(store: Store, parsed: dict, threshold: int) -> str:
+    """Status for a successful STK callback under DARAJA_VERIFY_ABOVE, without any network call."""
+    rec = store.get_request(str(parsed.get("checkout_request_id") or ""))
+    stored = rec.amount if rec else None
+    verdict = helpers.stk_verdict(threshold, parsed.get("amount"), stored)
+    if verdict["reason"] == "not_required":
+        return SUCCESS
+    parsed["verification"] = verification(verdict, threshold, stored, parsed.get("amount"))
+    if verdict["status"] == UNKNOWN:
+        log.warning("STK callback %s flagged (%s): callback amount %s, sent %s, phone %s",
+                    parsed.get("checkout_request_id"), verdict["reason"], parsed.get("amount"), stored,
+                    helpers.mask_phone(parsed.get("phone")))
+        parsed["note"] = ("Not trusted: the callback did not match the request we sent. Do not resend or "
+                          "deliver; check the receipt in the M-Pesa portal or with Transaction Status.")
+    return verdict["status"]
+
+
+def record_callback(store: Store, path: str, payload: dict, verify_above: int | None = None) -> dict:
+    """Parse a callback and store it. Returns the parsed form.
+
+    With verify_above (DARAJA_VERIFY_ABOVE), an STK success at or above it is stored ACCEPTED
+    until STK Query confirms it, or UNKNOWN when its amount differs from the request's.
+    """
     try:
         parsed = helpers.parse_callback(payload)
     except ValueError:
@@ -105,6 +138,8 @@ def record_callback(store: Store, path: str, payload: dict) -> dict:
         parsed["note"] = "Queue timeout: outcome unknown - run transaction_status before any retry."
     else:
         status = SUCCESS if parsed.get("success") else FAILED
+        if status == SUCCESS and parsed.get("kind") == "stk" and verify_above is not None:
+            status = _verify_stk(store, parsed, verify_above)
     parsed["callback_path"] = path
     store.add_result(helpers.correlation_ids(parsed), status, parsed)
     try:
@@ -121,6 +156,7 @@ class CallbackReceiver:
         receiver = self
         self.store, self.token = store, token
         allow = callback_ips_from_env()
+        verify_above = helpers.parse_verify_above(os.environ.get("DARAJA_VERIFY_ABOVE"))
         prefix = f"/cb/{token}/"
 
         class Handler(BaseHTTPRequestHandler):
@@ -149,7 +185,7 @@ class CallbackReceiver:
                 except json.JSONDecodeError:
                     self.send_error(400)
                     return
-                record_callback(receiver.store, self.path[len(prefix) - 1:], payload)
+                record_callback(receiver.store, self.path[len(prefix) - 1:], payload, verify_above)
                 body = json.dumps(_ack_for(self.path, payload)).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")

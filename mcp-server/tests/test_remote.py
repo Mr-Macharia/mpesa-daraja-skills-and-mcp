@@ -224,3 +224,24 @@ def test_bad_callback_ips_refuse_to_start(env):
     env.setenv("DARAJA_CALLBACK_IPS", "1.2.3")
     with pytest.raises(RuntimeError, match="DARAJA_CALLBACK_IPS"):
         remote.build_app()
+
+
+def test_bad_verify_above_refuses_to_start(env):
+    env.setenv("DARAJA_VERIFY_ABOVE", "1.5")
+    with pytest.raises(RuntimeError, match="DARAJA_VERIFY_ABOVE"):
+        remote.build_app()
+
+
+def test_verify_above_holds_large_stk_callback(env):
+    from mpesa_mcp import server
+    from mpesa_mcp.store import Store
+
+    env.setattr(server, "_state", Store(":memory:"))
+    env.setenv("DARAJA_CALLBACK_TOKEN", "c" * 20)
+    env.setenv("DARAJA_VERIFY_ABOVE", "100")
+    cb = {"Body": {"stkCallback": {"MerchantRequestID": "m1", "CheckoutRequestID": "ws_CO_v", "ResultCode": 0,
+                                   "ResultDesc": "ok", "CallbackMetadata": {"Item": [{"Name": "Amount", "Value": 500}]}}}}
+    with TestClient(remote.build_app(), base_url="http://127.0.0.1:8000") as http:
+        reply = http.post("/cb/" + "c" * 20 + "/mpesa/stk/callback", json=cb)
+    assert reply.status_code == 200 and reply.json()["ResultCode"] == 0
+    assert server.state().latest_result(["ws_CO_v"])[0] == "UNKNOWN"  # no request with a stored amount

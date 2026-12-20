@@ -249,3 +249,38 @@ export function wrapUntrusted<T>(value: T): T {
   }
   return out as T;
 }
+
+/** DARAJA_VERIFY_ABOVE: whole KES at or above which STK successes are verified. Empty means off. */
+export function parseVerifyAbove(text: string | number | undefined | null): number | undefined {
+  const t = String(text ?? "").trim();
+  if (!t) return undefined;
+  if (!/^\d+$/.test(t) || Number(t) < 1) {
+    throw new Error(`DARAJA_VERIFY_ABOVE must be a whole number of shillings of at least 1, not '${t}'`);
+  }
+  return Number(t);
+}
+
+function whole(value: unknown): number | undefined {
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) return undefined;
+  const n = Number(value);
+  return Number.isInteger(n) ? n : undefined;
+}
+
+export type VerifyReason = "not_required" | "pending_verification" | "amount_mismatch" | "no_stored_amount" | "query_disagrees" | null;
+
+/**
+ * Status for a successful STK callback under DARAJA_VERIFY_ABOVE. Below the threshold (or with it off)
+ * the callback is trusted. At or above it, the callback amount must equal the stored request amount and
+ * STK Query must return ResultCode 0; until the query answers the request stays ACCEPTED.
+ * Same rules as mpesa_mcp/helpers.py, checked by shared/fixtures/verify.json.
+ */
+export function stkVerdict(threshold: number | undefined | null, callbackAmount: unknown, storedAmount: unknown,
+  queryCode?: string | number | null): { status: "SUCCESS" | "ACCEPTED" | "UNKNOWN"; reason: VerifyReason } {
+  const amount = whole(callbackAmount);
+  if (threshold == null || (amount !== undefined && amount < threshold)) return { status: "SUCCESS", reason: "not_required" };
+  const stored = whole(storedAmount);
+  if (stored === undefined && amount !== undefined) return { status: "UNKNOWN", reason: "no_stored_amount" };
+  if (amount === undefined || amount !== stored) return { status: "UNKNOWN", reason: "amount_mismatch" };
+  if (queryCode == null) return { status: "ACCEPTED", reason: "pending_verification" };
+  return String(queryCode) === "0" ? { status: "SUCCESS", reason: null } : { status: "UNKNOWN", reason: "query_disagrees" };
+}

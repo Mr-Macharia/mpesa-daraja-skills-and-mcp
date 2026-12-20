@@ -169,6 +169,85 @@ async def test_get_result_refreshes_stk(daraja):
     assert (await server.get_result("nope")).status == "UNKNOWN"
 
 
+# ------------------------------------------------------- DARAJA_VERIFY_ABOVE
+
+
+def _verify_cb():
+    from mpesa_mcp.receiver import record_callback
+    return record_callback(server.state(), "/mpesa/stk/callback", stk_callback(0), verify_above=1)
+
+
+async def test_stk_amount_stored_without_touching_budget(daraja):
+    daraja.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    await server.stk_push("0712345678", 7, "ref", idempotency_key="v-1")
+    assert server.state().get_request("v-1").amount == 7
+    assert server.state().spent() == {"daily": 0, "monthly": 0} and server.state().ledger() == []
+
+
+async def test_verify_below_threshold_or_off_trusts_callback(daraja):
+    from mpesa_mcp.receiver import record_callback
+    record_callback(server.state(), "/mpesa/stk/callback", stk_callback(0), verify_above=2)
+    assert server.state().latest_result(["ws_CO_1"])[0] == "SUCCESS"
+    record_callback(server.state(), "/mpesa/stk/callback", stk_callback(0, "ws_CO_2"))
+    assert server.state().latest_result(["ws_CO_2"])[0] == "SUCCESS"
+
+
+async def test_verify_pending_then_confirmed_by_query(daraja):
+    daraja.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    query = daraja.post("/mpesa/stkpushquery/v1/query")
+    query.side_effect = [httpx.Response(500, json=PROCESSING), httpx.Response(200, json={"ResultCode": "0"})]
+    await server.stk_push("0712345678", 1, "ref", idempotency_key="v-2")
+    parsed = _verify_cb()
+    assert parsed["verification"]["status"] == "pending"
+    assert server.state().get_request("v-2").status == "ACCEPTED"
+    assert (await server.get_result("v-2")).status == "ACCEPTED"  # query still processing
+    out = await server.get_result("v-2")
+    assert out.status == "SUCCESS" and out.receipt == "NLJ7RT61SV" and query.call_count == 2
+    assert server.state().latest_result(["ws_CO_1"])[1]["verification"]["status"] == "confirmed"
+
+
+async def test_verify_amount_mismatch_is_unknown_without_query(daraja, caplog):
+    daraja.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    query = daraja.post("/mpesa/stkpushquery/v1/query").respond(200, json={"ResultCode": "0"})
+    await server.stk_push("0712345678", 2, "ref", idempotency_key="v-3")
+    parsed = _verify_cb()
+    assert parsed["verification"] == {"status": "mismatch", "reason": "amount_mismatch", "threshold": 1,
+                                      "stored_amount": 2, "callback_amount": 1}
+    out = await server.get_result("v-3")
+    assert out.status == "UNKNOWN" and query.call_count == 0
+    assert "flagged" in caplog.text
+
+
+async def test_verify_no_stored_amount(daraja):
+    assert _verify_cb()["verification"]["reason"] == "no_stored_amount"
+    assert server.state().latest_result(["ws_CO_1"])[0] == "UNKNOWN"
+
+
+async def test_verify_query_disagrees_via_stk_query(daraja):
+    daraja.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    daraja.post("/mpesa/stkpushquery/v1/query").respond(200, json={"ResultCode": "1032", "ResultDesc": "cancelled"})
+    await server.stk_push("0712345678", 1, "ref", idempotency_key="v-4")
+    _verify_cb()
+    out = await server.stk_query("ws_CO_1")
+    assert out.status == "UNKNOWN"
+    assert server.state().get_request("v-4").status == "UNKNOWN"
+    assert server.state().latest_result(["ws_CO_1"])[1]["verification"]["reason"] == "query_disagrees"
+
+
+async def test_verify_push_and_wait_does_not_stop_on_pending(daraja):
+    daraja.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    query = daraja.post("/mpesa/stkpushquery/v1/query").respond(200, json={"ResultCode": "0"})
+
+    async def deliver():
+        await asyncio.sleep(0.01)
+        _verify_cb()
+
+    task = asyncio.create_task(deliver())
+    out = await server.stk_push_and_wait("0712345678", 1, "ref", timeout_s=10)
+    await task
+    assert out.status == "SUCCESS" and out.receipt == "NLJ7RT61SV" and query.call_count >= 1
+
+
 # ------------------------------------------------------------------ payouts
 
 

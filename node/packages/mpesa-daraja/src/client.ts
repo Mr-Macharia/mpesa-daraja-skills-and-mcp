@@ -12,7 +12,8 @@ import {
   type Approver, BudgetExceededError, budgets, type Guardrails, GuardrailError, guardMoney, guardPayout, periodStarts,
 } from "./guardrails.ts";
 import {
-  basicAuthHeader, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, stkPassword, timestamp, validateAmount,
+  basicAuthHeader, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, parseVerifyAbove, stkPassword, stkVerdict,
+  timestamp, validateAmount,
 } from "./helpers.ts";
 import { parseScenarios, SANDBOX_PASSKEY, simulatorFetch, World } from "./simulator.ts";
 import { MemoryStore, OPEN_STATUSES, type RequestFilter, type RequestRecord, type Status, type Store } from "./store.ts";
@@ -67,6 +68,11 @@ export interface DarajaOptions extends Partial<Guardrails> {
   callbackBaseUrl?: string;
   /** Only accept callbacks from these IPs or CIDR ranges (DARAJA_CALLBACK_IPS); ignored in the simulator. */
   callbackIps?: string;
+  /**
+   * Whole KES (DARAJA_VERIFY_ABOVE): a successful STK callback at or above it stays ACCEPTED until STK Query
+   * confirms it and its amount matches the amount sent; a mismatch becomes UNKNOWN with a `verification` block.
+   */
+  verifyAbove?: number | string;
   store?: Store;
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -77,6 +83,20 @@ export interface DarajaOptions extends Partial<Guardrails> {
 }
 
 /** Daraja answered with an HTTP error: the request was rejected, not processed. */
+/** The `verification` block stored on an STK result checked under verifyAbove. */
+interface Verification { status: "pending" | "confirmed" | "mismatch"; reason: string | null; threshold: number;
+  stored_amount: unknown; callback_amount: unknown }
+
+function verification(verdict: ReturnType<typeof stkVerdict>, threshold: number, storedAmount: unknown, callbackAmount: unknown) {
+  const status: Verification["status"] = verdict.status === "SUCCESS" ? "confirmed" : verdict.status === "ACCEPTED" ? "pending" : "mismatch";
+  return { status, reason: verdict.reason, threshold, stored_amount: storedAmount ?? null, callback_amount: callbackAmount ?? null };
+}
+
+/** True when a stored result is an STK success still waiting for its STK Query check. */
+function pendingVerification(found: { status: Status; parsed: Parsed }): boolean {
+  return found.status === "ACCEPTED" && (found.parsed.verification as Verification | undefined)?.status === "pending";
+}
+
 export class DarajaError extends Error {
   override name = "DarajaError";
   readonly status: number;
@@ -232,6 +252,7 @@ export class Daraja {
   private readonly guardrails: Guardrails;
   private readonly http: typeof fetch;
   private readonly callbackIps?: BlockList;
+  private readonly verifyAbove?: number;
   private token?: string;
   private expiresAt = 0;
   private refreshing?: Promise<string>;
@@ -250,6 +271,7 @@ export class Daraja {
     this.guardrails = { ...options, env };
     this.store = options.store ?? new MemoryStore();
     if (env !== "simulator") this.callbackIps = parseCallbackIps(options.callbackIps); // the simulator posts from inside
+    this.verifyAbove = parseVerifyAbove(options.verifyAbove);
     // A custom store without spent() would skip the budget check without saying so.
     if (budgets(this.guardrails) && !this.store.spent) throw new Error("dailyBudget/monthlyBudget need a store with spent() and budget checks in reserve()");
     if (env === "simulator") {
@@ -287,6 +309,7 @@ export class Daraja {
       securityCredential: get("DARAJA_SECURITY_CREDENTIAL"),
       callbackBaseUrl: get("DARAJA_CALLBACK_BASE_URL"),
       callbackIps: get("DARAJA_CALLBACK_IPS"),
+      verifyAbove: get("DARAJA_VERIFY_ABOVE"),
       allowLiveMoneyMovement: get("DARAJA_ALLOW_LIVE_MONEY_MOVEMENT") === "true",
       readOnly: ["1", "true", "yes"].includes(get("DARAJA_READ_ONLY")?.toLowerCase() ?? ""),
       approvalThreshold: kes("DARAJA_APPROVAL_THRESHOLD"),
@@ -457,16 +480,35 @@ export class Daraja {
     if (options.timeout) {
       status = "UNKNOWN"; // outcome not known: query before retrying
       parsed.note = "Queue timeout: outcome unknown - run transactionStatus before any retry.";
+    } else if (status === "SUCCESS" && parsed.kind === "stk" && this.verifyAbove !== undefined) {
+      status = await this.verifyStk(parsed, this.verifyAbove);
     }
     await this.store.addResult(correlationIds(parsed), status, parsed);
     return { status, parsed, ack: { ResultCode: 0, ResultDesc: "Accepted" } };
+  }
+
+  /** Status for a successful STK callback under verifyAbove, without any network call. */
+  private async verifyStk(parsed: Parsed, threshold: number): Promise<Status> {
+    const rec = await this.store.getRequest(String(parsed.checkout_request_id ?? ""));
+    const stored = rec?.amount ?? null;
+    const verdict = stkVerdict(threshold, parsed.amount, stored);
+    if (verdict.reason === "not_required") return "SUCCESS";
+    parsed.verification = verification(verdict, threshold, stored, parsed.amount);
+    if (verdict.status === "UNKNOWN") {
+      console.warn(`STK callback ${String(parsed.checkout_request_id)} flagged (${verdict.reason}): callback amount ${parsed.amount}, ` +
+        `sent ${stored}, phone ${maskPhone(parsed.phone as string | undefined)}`);
+      parsed.note = "Not trusted: the callback did not match the request we sent. Do not resend or deliver; " +
+        "check the receipt in the M-Pesa portal or with transactionStatus.";
+    }
+    return verdict.status;
   }
 
   /** Final status of a request by idempotency key or any Daraja ID. Queries Daraja for open STK requests when refresh is true. */
   async getResult(id: string, refresh = true): Promise<Outcome> {
     let rec = await this.store.getRequest(id);
     if (rec) {
-      if (rec.kind === "stk" && OPEN_STATUSES.includes(rec.status) && refresh && !(await this.store.latestResult([rec.key, ...rec.ids]))) {
+      const found = await this.store.latestResult([rec.key, ...rec.ids]);
+      if (rec.kind === "stk" && OPEN_STATUSES.includes(rec.status) && refresh && (!found || pendingVerification(found))) {
         const checkout = (rec.response._ids ?? idsFrom(rec.response)).checkout_request_id;
         if (checkout) {
           await this.stkQueryOnce(checkout);
@@ -550,7 +592,24 @@ export class Daraja {
     const parsed: Parsed = { kind: "stk", source: "stk_query", success: code === "0", result_code: code,
       result_desc: resp.ResultDesc ?? null, checkout_request_id: checkoutRequestId,
       merchant_request_id: resp.MerchantRequestID ?? null, explanation: explainCode(code) };
-    await this.store.addResult(correlationIds(parsed), code === "0" ? "SUCCESS" : "FAILED", parsed);
+    let status: Status = code === "0" ? "SUCCESS" : "FAILED";
+    const known = await this.store.latestResult([checkoutRequestId]);
+    if (known && pendingVerification(known)) { // a large STK callback waiting for this answer (verifyAbove)
+      const ver = known.parsed.verification as Verification;
+      const verdict = stkVerdict(ver.threshold, ver.callback_amount, ver.stored_amount, code);
+      status = verdict.status;
+      const merged: Parsed = { ...known.parsed, success: status === "SUCCESS",
+        verification: verification(verdict, ver.threshold, ver.stored_amount, ver.callback_amount),
+        query: { result_code: code, result_desc: resp.ResultDesc ?? null } };
+      if (status === "UNKNOWN") {
+        console.warn(`STK callback ${checkoutRequestId} flagged (query_disagrees): STK Query returned ${code}`);
+        merged.note = "Not trusted: STK Query does not confirm this callback. Do not resend or deliver; " +
+          "check the receipt in the M-Pesa portal or with transactionStatus.";
+      }
+      await this.store.addResult(correlationIds(merged), status, merged);
+      return [merged, resp];
+    }
+    await this.store.addResult(correlationIds(parsed), status, parsed);
     return [parsed, resp];
   }
 
@@ -570,7 +629,8 @@ export class Daraja {
       AccountReference: a.accountReference.slice(0, 12),
       TransactionDesc: (a.description ?? "Payment").slice(0, 13),
     };
-    return this.sendOnce("stk", key, () => this.post("/mpesa/stkpush/v1/processrequest", body));
+    // The amount is kept for verifyAbove; stk is not budgeted.
+    return this.sendOnce("stk", key, () => this.post("/mpesa/stkpush/v1/processrequest", body), {}, { amount: body.Amount });
   }
 
   /** STK Push, then wait for SUCCESS / FAILED / UNKNOWN using callbacks (handleCallback) or STK Query. */
@@ -583,7 +643,8 @@ export class Daraja {
     const deadline = started + Math.min(Math.max(a.timeoutS ?? STK_WAIT_DEFAULT_S, 10), STK_WAIT_MAX_S) * 1000;
     let nextQuery = started + t.queryAfterMs;
     while (Date.now() < deadline) {
-      if (await this.store.latestResult([checkout])) break;
+      const found = await this.store.latestResult([checkout]);
+      if (found && !pendingVerification(found)) break;
       if (Date.now() >= nextQuery) {
         if ((await this.stkQueryOnce(checkout))[0]) break;
         nextQuery = Date.now() + t.queryEveryMs;
@@ -661,7 +722,10 @@ export class Daraja {
       return this.outcome(undefined, "stk", known.status, ids, known.parsed, false, known.parsed);
     }
     const [parsed, reply] = await this.stkQueryOnce(checkoutRequestId);
-    if (parsed) return this.outcome(undefined, "stk", parsed.success ? "SUCCESS" : "FAILED", ids, parsed, false, parsed);
+    if (parsed) {
+      const status = (await this.store.latestResult([checkoutRequestId]))?.status ?? (parsed.success ? "SUCCESS" : "FAILED");
+      return this.outcome(undefined, "stk", status as Reported, ids, parsed, false, parsed); // UNKNOWN when a verification failed
+    }
     return { ...this.label(), status: "ACCEPTED", duplicate: false, ids, raw: reply && typeof reply === "object" ? reply : { response: reply },
       message: `Safaricom says: ${reply?.errorMessage ?? "not final yet"}. Ask again in about 15 seconds.` };
   }
