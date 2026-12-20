@@ -4,7 +4,9 @@
  */
 
 import { randomUUID } from "node:crypto";
+import type { BlockList } from "node:net";
 
+import { callbackSource, callbackSourceAllowed, CallbackSourceError, parseCallbackIps } from "./callbackips.ts";
 import { explainCode } from "./codes.ts";
 import {
   type Approver, BudgetExceededError, budgets, type Guardrails, GuardrailError, guardMoney, guardPayout, periodStarts,
@@ -63,6 +65,8 @@ export interface DarajaOptions extends Partial<Guardrails> {
   securityCredential?: string;
   /** Public HTTPS base for callbacks, e.g. https://example.com/hooks. */
   callbackBaseUrl?: string;
+  /** Only accept callbacks from these IPs or CIDR ranges (DARAJA_CALLBACK_IPS); ignored in the simulator. */
+  callbackIps?: string;
   store?: Store;
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -227,6 +231,7 @@ export class Daraja {
   private readonly opts: DarajaOptions;
   private readonly guardrails: Guardrails;
   private readonly http: typeof fetch;
+  private readonly callbackIps?: BlockList;
   private token?: string;
   private expiresAt = 0;
   private refreshing?: Promise<string>;
@@ -244,6 +249,7 @@ export class Daraja {
     this.opts = { ...options, callbackBaseUrl: options.callbackBaseUrl?.replace(/\/+$/, "") };
     this.guardrails = { ...options, env };
     this.store = options.store ?? new MemoryStore();
+    if (env !== "simulator") this.callbackIps = parseCallbackIps(options.callbackIps); // the simulator posts from inside
     // A custom store without spent() would skip the budget check without saying so.
     if (budgets(this.guardrails) && !this.store.spent) throw new Error("dailyBudget/monthlyBudget need a store with spent() and budget checks in reserve()");
     if (env === "simulator") {
@@ -280,6 +286,7 @@ export class Daraja {
       initiatorName: get("DARAJA_INITIATOR_NAME"),
       securityCredential: get("DARAJA_SECURITY_CREDENTIAL"),
       callbackBaseUrl: get("DARAJA_CALLBACK_BASE_URL"),
+      callbackIps: get("DARAJA_CALLBACK_IPS"),
       allowLiveMoneyMovement: get("DARAJA_ALLOW_LIVE_MONEY_MOVEMENT") === "true",
       readOnly: ["1", "true", "yes"].includes(get("DARAJA_READ_ONLY")?.toLowerCase() ?? ""),
       approvalThreshold: kes("DARAJA_APPROVAL_THRESHOLD"),
@@ -437,8 +444,14 @@ export class Daraja {
   /**
    * Feed a callback body from your webhook route. Stores the result and moves the matching request
    * to SUCCESS or FAILED. Reply to Daraja with `ack` straight away. Pass timeout: true for QueueTimeOutURL posts.
+   * With callbackIps set, pass sourceIp (the socket address) and forwardedFor (the X-Forwarded-For header):
+   * other sources throw CallbackSourceError (reply 403) and nothing is stored.
    */
-  async handleCallback(payload: Record<string, any>, options: { timeout?: boolean } = {}) {
+  async handleCallback(payload: Record<string, any>,
+    options: { timeout?: boolean; sourceIp?: string; forwardedFor?: string | null } = {}) {
+    if (!callbackSourceAllowed(this.callbackIps, options.sourceIp, options.forwardedFor)) {
+      throw new CallbackSourceError(`Callback refused from ${callbackSource(options.sourceIp, options.forwardedFor) ?? "an unknown address"}`);
+    }
     const parsed = parseCallback(payload);
     let status: Status = parsed.success ? "SUCCESS" : "FAILED";
     if (options.timeout) {

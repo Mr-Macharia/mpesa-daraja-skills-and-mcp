@@ -12,8 +12,10 @@ need to reject payments.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -24,6 +26,55 @@ log = logging.getLogger("mpesa_mcp.receiver")
 
 # Daraja expects a fast 200; anything bigger than this is not a Daraja callback.
 MAX_BODY_BYTES = 1_000_000
+
+
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def parse_callback_ips(text: str | None) -> list[Network]:
+    """DARAJA_CALLBACK_IPS: comma-separated IPs or CIDR ranges. Empty means no check."""
+    nets = []
+    for entry in (text or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            raise RuntimeError(f"DARAJA_CALLBACK_IPS: not an IP or CIDR range: {entry!r}") from None
+    return nets
+
+
+def callback_ips_from_env() -> list[Network]:
+    """The allowlist, or [] when unset or in the simulator (which posts from localhost)."""
+    if (os.environ.get("DARAJA_ENV") or "").strip().lower() == "simulator":
+        return []
+    return parse_callback_ips(os.environ.get("DARAJA_CALLBACK_IPS"))
+
+
+def _ip(text: str | None):
+    try:
+        ip = ipaddress.ip_address((text or "").strip())
+    except ValueError:
+        return None
+    return ip.ipv4_mapped or ip if isinstance(ip, ipaddress.IPv6Address) else ip
+
+
+def callback_source(peer: str | None, forwarded_for: str | None) -> str | None:
+    """The caller's address. X-Forwarded-For counts only from a loopback or private peer (our own
+    proxy), and only its last entry, the one that proxy added; anyone else could forge it."""
+    ip = _ip(peer)
+    if ip is not None and (ip.is_loopback or ip.is_private) and forwarded_for:
+        fwd = _ip(forwarded_for.rsplit(",", 1)[-1])
+        return str(fwd) if fwd is not None else None
+    return str(ip) if ip is not None else None
+
+
+def callback_source_allowed(allow: list[Network], peer: str | None, forwarded_for: str | None) -> bool:
+    if not allow:
+        return True
+    ip = _ip(callback_source(peer, forwarded_for))
+    return ip is not None and any(ip in net for net in allow)
 
 
 def _ack_for(path: str, payload: dict) -> dict:
@@ -60,12 +111,24 @@ class CallbackReceiver:
     def __init__(self, store: Store, token: str, host: str = "127.0.0.1", port: int = 8787):
         receiver = self
         self.store, self.token = store, token
+        allow = callback_ips_from_env()
         prefix = f"/cb/{token}/"
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802 (http.server API)
                 if not self.path.startswith(prefix):
                     self.send_error(404)
+                    return
+                if not callback_source_allowed(allow, self.client_address[0], self.headers.get("X-Forwarded-For")):
+                    log.warning("callback refused from %s: %s",
+                                callback_source(self.client_address[0], self.headers.get("X-Forwarded-For")),
+                                self.path.replace(receiver.token, "<token>"))
+                    body = b'{"error": "forbidden"}'
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > MAX_BODY_BYTES:

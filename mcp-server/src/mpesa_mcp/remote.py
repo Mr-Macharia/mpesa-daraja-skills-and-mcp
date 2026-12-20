@@ -82,7 +82,9 @@ def load_clients() -> dict[bytes, Client]:
 class Gateway:
     """ASGI front door: health check, Daraja callbacks, then the MCP app for the caller's token scope."""
 
-    def __init__(self, apps: dict, clients: dict[bytes, Client], callback_token: str | None = None, store=None):
+    def __init__(self, apps: dict, clients: dict[bytes, Client], callback_token: str | None = None, store=None,
+                 callback_ips: list | None = None):
+        self.callback_ips = callback_ips or []
         self.apps, self.clients = apps, clients
         self.callback_prefix = f"/cb/{callback_token}/" if callback_token else None
         self.store = store
@@ -123,7 +125,7 @@ class Gateway:
         await send({"type": "lifespan.shutdown.complete"})
 
     async def _callback(self, scope, receive, send):
-        from .receiver import MAX_BODY_BYTES, _ack_for, record_callback
+        from .receiver import MAX_BODY_BYTES, _ack_for, callback_source, callback_source_allowed, record_callback
 
         path = scope["path"]
         prefix = self.callback_prefix
@@ -131,6 +133,12 @@ class Gateway:
             return await _reply(send, 404, {"error": "not found"})
         if scope["method"] != "POST":
             return await _reply(send, 405, {"error": "POST only"})
+        peer = (scope.get("client") or (None,))[0]
+        fwd = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"x-forwarded-for"), None)
+        if not callback_source_allowed(self.callback_ips, peer, fwd):
+            log.warning("callback refused from %s: %s", callback_source(peer, fwd),
+                        path.replace(prefix, "/cb/<token>/"))
+            return await _reply(send, 403, {"error": "forbidden"})
         data = b""
         while True:
             message = await receive()
@@ -155,7 +163,10 @@ async def _reply(send, status: int, body: dict, headers: list | None = None) -> 
 
 
 def build_app(host: str = "127.0.0.1"):
+    from .receiver import callback_ips_from_env
+
     clients = load_clients()  # before touching the environment, so a refused start changes nothing
+    callback_ips = callback_ips_from_env()
     for key, value in HOSTED_DEFAULTS.items():
         if not os.environ.get(key, "").strip():
             os.environ[key] = value
@@ -172,7 +183,7 @@ def build_app(host: str = "127.0.0.1"):
     callback_token = os.environ.get("DARAJA_CALLBACK_TOKEN", "").strip() or None
     if callback_token and len(callback_token) < 16:
         raise RuntimeError("DARAJA_CALLBACK_TOKEN needs 16+ random characters")
-    return Gateway(apps, clients, callback_token, server.state())
+    return Gateway(apps, clients, callback_token, server.state(), callback_ips)
 
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:

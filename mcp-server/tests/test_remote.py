@@ -197,3 +197,30 @@ def test_pay_tokens_on_a_read_only_server_log_a_warning(env, caplog):
     env.setenv("DARAJA_MCP_TOKENS", f"n8n:pay:{PAY_TOK}")
     remote.build_app()
     assert "DARAJA_READ_ONLY=false" in caplog.text
+
+
+def test_callback_ip_allowlist(env):
+    from mpesa_mcp import server
+    from mpesa_mcp.store import Store
+
+    env.setattr(server, "_state", Store(":memory:"))
+    env.setenv("DARAJA_CALLBACK_TOKEN", "c" * 20)
+    env.setenv("DARAJA_CALLBACK_IPS", "196.201.214.0/24")
+    cb = {"Body": {"stkCallback": {"MerchantRequestID": "m1", "CheckoutRequestID": "ws_CO_ip",
+                                   "ResultCode": 1032, "ResultDesc": "Cancelled"}}}
+    url = "/cb/" + "c" * 20 + "/mpesa/stk/callback"
+    with TestClient(remote.build_app(), base_url="http://127.0.0.1:8000") as http:  # peer is "testclient"
+        assert http.post(url, json=cb, headers={"x-forwarded-for": "196.201.214.9"}).status_code == 403
+        assert server.state().latest_result(["ws_CO_ip"]) is None
+    gw = remote.build_app()
+    allowed = TestClient(gw, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 5000))
+    with allowed as http:
+        assert http.post(url, json=cb, headers={"x-forwarded-for": "8.8.8.8, 196.201.214.9"}).status_code == 200
+        assert http.post(url, json=cb, headers={"x-forwarded-for": "8.8.8.8"}).status_code == 403
+    assert server.state().latest_result(["ws_CO_ip"])[0] == "FAILED"
+
+
+def test_bad_callback_ips_refuse_to_start(env):
+    env.setenv("DARAJA_CALLBACK_IPS", "1.2.3")
+    with pytest.raises(RuntimeError, match="DARAJA_CALLBACK_IPS"):
+        remote.build_app()

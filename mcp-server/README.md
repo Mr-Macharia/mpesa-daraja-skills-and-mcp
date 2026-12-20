@@ -103,6 +103,7 @@ Tool annotations mark money-moving tools as `destructiveHint`, so MCP clients as
 | `DARAJA_ALLOW_LIVE_MONEY_MOVEMENT` | | `true` to allow production charges/payouts |
 | `DARAJA_CALLBACK_LISTEN` | | e.g. `127.0.0.1:8787`: starts the built-in callback receiver |
 | `DARAJA_CALLBACK_TOKEN` | with receiver | 16+ random characters. Callback URLs become `<base>/cb/<token>/…` |
+| `DARAJA_CALLBACK_IPS` | no | Comma-separated IPs or CIDR ranges allowed to post callbacks; others get 403 and nothing is stored. Use the ranges Safaricom gives you. `X-Forwarded-For` counts only from a loopback or private peer (your proxy), last entry only. Ignored by the simulator |
 | `DARAJA_STATE_DB` | | SQLite file for requests and results (default `~/.mpesa-mcp/state.db`) |
 | `DARAJA_TOOLSETS` | | Comma list of `stk,c2b,payouts,ops,qr,ratiba,billmanager` (`core` is always on). Default: all |
 | `DARAJA_READ_ONLY` | | `true` hides every tool that moves money or writes |

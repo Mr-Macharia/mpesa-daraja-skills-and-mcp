@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import {
-  correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
+  callbackSourceAllowed, parseCallbackIps, correlationIds, explainCode, guardMoney, guardPayout, maskPhone, MemoryStore, normalizePhone, parseCallback, RESULT_CODES,
   stkPassword, timestamp, validate, validateAmount, wrapUntrusted,
 } from "../src/index.ts";
 import { MAGIC_PHONES, OUTCOMES, parseScenarios, SANDBOX_PASSKEY, STARTING_WALLET, World } from "../src/simulator.ts";
@@ -185,4 +185,12 @@ describe("scenarios", () => {
 
 describe("untrusted", () => {
   for (const c of load("untrusted.json").cases) test(c.name, () => assert.deepEqual(wrapUntrusted(c.input), c.expected));
+});
+
+describe("callback IPs", () => {
+  const data = load("callback_ips.json");
+  for (const c of data.cases) {
+    test(c.name, () => assert.equal(callbackSourceAllowed(parseCallbackIps(c.allowlist), c.peer, c.forwarded_for), c.allowed));
+  }
+  for (const bad of data.invalid) test(`invalid ${bad}`, () => assert.throws(() => parseCallbackIps(bad), /DARAJA_CALLBACK_IPS/));
 });
