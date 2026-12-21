@@ -316,6 +316,8 @@ Run <code>uvx mpesa-daraja-mcp status</code>. It lists missing settings and re-t
 | [docs/](docs/README.md) | How Daraja works: transaction types, callbacks, OAuth, credentials, sandbox |
 | [AGENTS.md](AGENTS.md) | Rules for AI agents working on M-Pesa code or on this repo |
 
+[![M-Pesa Daraja MCP server](https://mcprush.com/badge/m-pesa-daraja-mcp/card.svg)](https://mcprush.com/to/m-pesa-daraja-mcp?ref=badge)
+
 ## Contributing
 
 Bug reports, Daraja corrections and new skills are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), which covers the dev setup, tests and release process, and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
