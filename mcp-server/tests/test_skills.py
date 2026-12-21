@@ -54,6 +54,12 @@ def test_every_routed_skill_exists():
         assert (ROOT / "skills" / name / "SKILL.md").exists(), name
 
 
+def test_tutor_responses_match_fixtures():
+    res = subprocess.run([sys.executable, str(ROOT / "tools/build_tutor_responses.py"), "--check"],
+                         capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout
+
+
 def test_skills_in_sync_with_sources():
     res = subprocess.run([sys.executable, str(ROOT / "tools/sync_skills.py"), "--check"],
                          capture_output=True, text=True)
@@ -233,3 +239,27 @@ def test_sales_log_tracks_an_order(tmp_path):
     assert run(script, "set", "A1", "failed", env=env).returncode != 0, "a final order stays final"
     assert "A1" not in run(script, "open", env=env).stdout
     assert "NLJ7RT61SV" in run(script, "show", "A1", env=env).stdout
+
+
+READ_ONLY = {"daraja-troubleshooting", "daraja-tutor", "daraja-teach-me"}
+
+
+@pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
+def test_skill_license_metadata_and_tools(skill):
+    meta, _ = frontmatter(skill / "SKILL.md")
+    version = re.search(r'^version = "(.+)"', (ROOT / "mcp-server/pyproject.toml").read_text(), re.M).group(1)
+    assert meta.get("license") == "MIT"
+    md = meta.get("metadata")
+    assert isinstance(md, dict) and all(isinstance(v, str) for v in md.values())
+    assert md.get("kit-version") == version, "bump kit-version with the package version"
+    assert md.get("daraja-api")
+    assert ("allowed-tools" in meta) == (skill.name in READ_ONLY)
+
+
+def test_selection_evals_reference_real_skills():
+    cases = sorted((ROOT / "evals/selection").glob("*/graders/*.md"))
+    assert len(cases) >= 16
+    for grader in cases:
+        meta, _ = frontmatter(grader)
+        assert meta["type"] == "tool_used" and meta["tool"] == "Skill"
+        assert (ROOT / "skills" / meta["input_match"] / "SKILL.md").exists(), grader

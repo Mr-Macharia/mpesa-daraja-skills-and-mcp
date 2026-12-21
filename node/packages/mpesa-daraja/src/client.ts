@@ -4,25 +4,57 @@
  */
 
 import { randomUUID } from "node:crypto";
+import type { BlockList } from "node:net";
 
+import { callbackSource, callbackSourceAllowed, CallbackSourceError, parseCallbackIps } from "./callbackips.ts";
 import { explainCode } from "./codes.ts";
-import { type Approver, type Guardrails, GuardrailError, guardMoney, guardPayout } from "./guardrails.ts";
 import {
-  basicAuthHeader, correlationIds, normalizePhone, type Parsed, parseCallback, stkPassword, timestamp, validateAmount,
+  type Approver, BudgetExceededError, budgets, type Guardrails, GuardrailError, guardMoney, guardPayout, periodStarts,
+} from "./guardrails.ts";
+import {
+  basicAuthHeader, c2bVerdict, correlationIds, maskPhone, normalizePhone, type Parsed, parseCallback, parseVerifyAbove, pullRows, reconcile, stkPassword, stkVerdict, whole,
+  timestamp, wrapUntrusted, validateAmount,
 } from "./helpers.ts";
-import { MemoryStore, OPEN_STATUSES, type RequestRecord, type Status, type Store } from "./store.ts";
+import { parseScenarios, SANDBOX_PASSKEY, simulatorFetch, World } from "./simulator.ts";
+import { type ApprovalFilter, MemoryStore, OPEN_STATUSES, type RequestFilter, type RequestRecord, type Status, type Store } from "./store.ts";
 import { type Api, validate } from "./validation.ts";
+
+/** What callers see: SENDING (stored only) reads as UNKNOWN. */
+export type Reported = Exclude<Status, "SENDING">;
+
+/** Mark an error raised before the payment request reached Daraja, so its key can be retried. */
+function notSent<E>(exc: E): E {
+  if (exc && typeof exc === "object") (exc as { notSent?: boolean }).notSent = true;
+  return exc;
+}
 
 export const BASE_URLS = {
   sandbox: "https://sandbox.safaricom.co.ke",
   production: "https://api.safaricom.co.ke",
+  simulator: "https://simulator.invalid", // in-process: never leaves the process
 } as const;
+
+export type Env = keyof typeof BASE_URLS;
+
+// Missing simulator settings default to its own shortcode, passkey and initiator, as in mpesa_mcp/client.py.
+// The callback base is a placeholder: simulated callbacks go straight to handleCallback.
+const SIMULATOR_DEFAULTS: Partial<DarajaOptions> = { consumerKey: "simulator", consumerSecret: "simulator",
+  shortcode: "174379", passkey: SANDBOX_PASSKEY, initiatorName: "testapi", securityCredential: "simulator",
+  callbackBaseUrl: "https://simulator.invalid/hooks" };
 
 // Refresh a minute before expiry so in-flight requests never carry a dead token.
 const TOKEN_SAFETY_MARGIN_MS = 60_000;
 // The PIN prompt lives ~60s; queries start after 20s because Daraja answers "still processing" before that.
 const STK_WAIT_DEFAULT_S = 90;
 const STK_WAIT_MAX_S = 300;
+// Transaction Status `TransactionStatus` values that settle the original request.
+const STATUS_SETTLED: Record<string, Status> = { Completed: "SUCCESS", Failed: "FAILED", Declined: "FAILED",
+  Cancelled: "FAILED", Expired: "FAILED" };
+// Querying the original receipt of a reversal: only "Reversed" proves the reversal went through.
+const REVERSAL_BY_RECEIPT_SETTLED: Record<string, Status> = { Reversed: "SUCCESS" };
+
+/** wait: true waits up to timeoutS (10-300, default 90) for the Result callback instead of returning ACCEPTED. */
+export interface WaitArgs { wait?: boolean; timeoutS?: number }
 
 export interface DarajaOptions extends Partial<Guardrails> {
   consumerKey: string;
@@ -34,14 +66,62 @@ export interface DarajaOptions extends Partial<Guardrails> {
   securityCredential?: string;
   /** Public HTTPS base for callbacks, e.g. https://example.com/hooks. */
   callbackBaseUrl?: string;
+  /** Only accept callbacks from these IPs or CIDR ranges (DARAJA_CALLBACK_IPS); ignored in the simulator. */
+  callbackIps?: string;
+  /**
+   * Whole KES (DARAJA_VERIFY_ABOVE): a successful STK callback at or above it stays ACCEPTED until STK Query
+   * confirms it and its amount matches the amount sent; a mismatch becomes UNKNOWN with a `verification` block.
+   * A successful C2B callback at or above it stays ACCEPTED until getResult's Transaction Status query (answer fed
+   * to handleCallback) shows it Completed with the same receipt and amount; anything else becomes UNKNOWN.
+   */
+  verifyAbove?: number | string;
   store?: Store;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** env "simulator" only: share a World, preload parsed scenario-file JSON, or change the callback delay (default 2000). */
+  simulator?: { world?: World; scenarios?: unknown; callbackDelayMs?: number };
   /** STK wait pacing in milliseconds; defaults suit real Daraja. */
-  timing?: { pollMs?: number; queryAfterMs?: number; queryEveryMs?: number };
+  timing?: { pollMs?: number; queryAfterMs?: number; queryEveryMs?: number; fallbackAfterMs?: number; maxWaitMs?: number };
 }
 
 /** Daraja answered with an HTTP error: the request was rejected, not processed. */
+/** The `verification` block stored on an STK result checked under verifyAbove. */
+interface Verification { status: "pending" | "confirmed" | "mismatch"; reason: string | null; threshold: number;
+  stored_amount: unknown; callback_amount: unknown }
+
+function verification(verdict: ReturnType<typeof stkVerdict>, threshold: number, storedAmount: unknown, callbackAmount: unknown) {
+  const status: Verification["status"] = verdict.status === "SUCCESS" ? "confirmed" : verdict.status === "ACCEPTED" ? "pending" : "mismatch";
+  return { status, reason: verdict.reason, threshold, stored_amount: storedAmount ?? null, callback_amount: callbackAmount ?? null };
+}
+
+/** A bug, not an expected Daraja, network or configuration failure: rethrown, as Python lets anything outside
+ * EXPECTED_ERRORS through. fetch reports network failures as TypeError("fetch failed"). */
+function programmerError(err: unknown): boolean {
+  if (!(err instanceof Error)) return true;
+  if (err instanceof TypeError) return !/fetch failed/i.test(err.message);
+  return err instanceof ReferenceError || err instanceof RangeError || err instanceof SyntaxError;
+}
+
+/** Extra correlation ID for C2B rows held under verifyAbove. Status Results are indexed under the receipt too
+ * (Result.TransactionID), never under this, so it only ever holds C2B rows and verdicts. Same as Python. */
+const c2bAlias = (receipt: unknown) => `c2b:${String(receipt)}`;
+
+/** The `verification` block stored on a C2B result checked under verifyAbove. */
+function c2bVerification(verdict: ReturnType<typeof c2bVerdict>, threshold: number, parsed: Parsed,
+  queryIds: string[] = [], answer: { receipt?: unknown; amount?: unknown } = {}) {
+  const status = verdict.status === "SUCCESS" ? "confirmed" : verdict.status === "ACCEPTED" ? "pending" : "mismatch";
+  return { status, reason: verdict.reason, threshold, callback_amount: whole(parsed.amount) ?? null,
+    receipt: parsed.transaction_id ?? null, query_ids: queryIds, query_receipt: answer.receipt ?? null,
+    query_amount: whole(answer.amount) ?? null };
+}
+
+/** True when a stored result is an STK success still waiting for its STK Query check. */
+function pendingVerification(found: { status: Status; parsed: Parsed }): boolean {
+  return found.status === "ACCEPTED" && (found.parsed.verification as Verification | undefined)?.status === "pending";
+}
+
+const MAX_PULL_PAGES = 1000;
+
 export class DarajaError extends Error {
   override name = "DarajaError";
   readonly status: number;
@@ -58,7 +138,7 @@ export class DarajaError extends Error {
 
 /** One result shape for every money-moving or asynchronous call. */
 export interface Outcome {
-  status: Status;
+  status: Reported;
   /** Plain-language next step. ACCEPTED is never "paid". */
   message: string;
   idempotency_key?: string;
@@ -68,6 +148,8 @@ export interface Outcome {
   result_code?: string;
   explanation?: string;
   raw?: Record<string, any>;
+  /** true when env is "simulator": no real money moved. */
+  simulated?: true;
 }
 
 export type TransactionType = "CustomerPayBillOnline" | "CustomerBuyGoodsOnline";
@@ -85,7 +167,7 @@ export interface StkPushArgs {
   idempotencyKey?: string;
 }
 
-export interface B2cArgs {
+export interface B2cArgs extends WaitArgs {
   phone: string;
   amount: number;
   remarks: string;
@@ -99,7 +181,7 @@ export interface B2cArgs {
   refundOf?: string;
 }
 
-export interface B2bArgs {
+export interface B2bArgs extends WaitArgs {
   receiverShortcode: string;
   amount: number;
   accountReference: string;
@@ -143,13 +225,13 @@ function idsFrom(resp: unknown): Record<string, string> {
   return ids;
 }
 
-function ackStatus(resp: unknown): Status {
+function ackStatus(resp: unknown): Reported {
   if (!resp || typeof resp !== "object") return "FAILED";
   const r = resp as Record<string, any>;
   return String(r.ResponseCode ?? "") === "0" || String(r.code ?? "") === "0" ? "ACCEPTED" : "FAILED";
 }
 
-function message(status: Status, kind: string, ref: string): string {
+function message(status: Reported, kind: string, ref: string): string {
   switch (status) {
     case "ACCEPTED":
       return `Accepted for processing only - NOT yet completed. Check getResult('${ref}'); if no callback arrives, ` +
@@ -163,14 +245,18 @@ function message(status: Status, kind: string, ref: string): string {
   }
 }
 
-function outcome(key: string | undefined, kind: string, status: Status, ids: Record<string, string>, raw: unknown,
+function outcome(key: string | undefined, kind: string, status: Reported, ids: Record<string, string>, raw: unknown,
   duplicate = false, parsed?: Parsed): Outcome {
   const ref = key ?? Object.values(ids)[0] ?? "";
   const code = parsed?.result_code;
+  const ver = parsed?.verification as Record<string, any> | undefined;
+  const baseMsg = status === "UNKNOWN" && ver?.status === "mismatch"
+    ? `Not trusted (${ver.reason}): callback verification failed. Do not resend or deliver; ` +
+      "check the receipt in the M-Pesa portal or with transactionStatus."
+    : message(status, kind, ref);
   const out: Outcome = {
     status,
-    message: (duplicate ? `Duplicate suppressed: this idempotency key was already sent (${status}). ` : "") +
-      message(status, kind, ref),
+    message: (duplicate ? `Duplicate suppressed: this idempotency key was already sent (${status}). ` : "") + baseMsg,
     duplicate,
     ids,
     raw: raw && typeof raw === "object" ? (raw as Record<string, any>) : { response: raw },
@@ -186,37 +272,64 @@ function outcome(key: string | undefined, kind: string, status: Status, ids: Rec
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Daraja {
-  readonly env: "sandbox" | "production";
+  readonly env: Env;
+  /** The simulated world when env is "simulator". */
+  readonly world?: World;
   readonly baseUrl: string;
   readonly store: Store;
   private readonly opts: DarajaOptions;
   private readonly guardrails: Guardrails;
   private readonly http: typeof fetch;
+  private readonly callbackIps?: BlockList;
+  private readonly verifyAbove?: number;
   private token?: string;
   private expiresAt = 0;
   private refreshing?: Promise<string>;
 
   constructor(options: DarajaOptions) {
     const env = options.env ?? "sandbox";
-    if (!(env in BASE_URLS)) throw new Error(`env must be 'sandbox' or 'production', got '${env}'`);
+    if (!Object.hasOwn(BASE_URLS, env)) throw new Error(`env must be 'sandbox', 'production' or 'simulator', got '${env}'`);
+    if (env === "simulator") {
+      const given = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined && v !== ""));
+      options = { ...SIMULATOR_DEFAULTS, ...given } as DarajaOptions;
+    }
     if (!options.consumerKey || !options.consumerSecret) throw new Error("consumerKey and consumerSecret are required");
     this.env = env;
     this.baseUrl = BASE_URLS[env];
     this.opts = { ...options, callbackBaseUrl: options.callbackBaseUrl?.replace(/\/+$/, "") };
     this.guardrails = { ...options, env };
     this.store = options.store ?? new MemoryStore();
-    this.http = options.fetch ?? globalThis.fetch;
+    if (env !== "simulator") this.callbackIps = parseCallbackIps(options.callbackIps); // the simulator posts from inside
+    this.verifyAbove = parseVerifyAbove(options.verifyAbove);
+    // A custom store without spent() would skip the budget check without saying so.
+    if (budgets(this.guardrails) && !this.store.spent) throw new Error("dailyBudget/monthlyBudget need a store with spent() and budget checks in reserve()");
+    if (env === "simulator") {
+      const sim = options.simulator ?? {};
+      this.world = sim.world ?? new World({ scenarios: sim.scenarios === undefined ? undefined : parseScenarios(sim.scenarios) });
+      this.http = options.fetch ?? simulatorFetch(this.world, (p, o) => this.handleCallback(p, o), sim);
+    } else {
+      this.http = options.fetch ?? fetch;
+    }
+  }
+
+  private label(): { simulated?: true } {
+    return this.env === "simulator" ? { simulated: true } : {};
+  }
+
+  private outcome(...args: Parameters<typeof outcome>): Outcome {
+    return { ...outcome(...args), ...this.label() };
   }
 
   /** Build from DARAJA_* environment variables (the same names as the MCP server). */
   static fromEnv(env: Record<string, string | undefined> = process.env, overrides: Partial<DarajaOptions> = {}): Daraja {
     const get = (n: string) => env[n]?.trim() || undefined;
-    const threshold = get("DARAJA_APPROVAL_THRESHOLD");
-    if (threshold && !/^\d+$/.test(threshold)) {
-      throw new Error(`DARAJA_APPROVAL_THRESHOLD must be whole shillings, got '${threshold}'`);
-    }
+    const kes = (n: string) => {
+      const v = get(n);
+      if (v && !/^\d+$/.test(v)) throw new Error(`${n} must be whole shillings, got '${v}'`);
+      return v ? Number(v) : undefined;
+    };
     return new Daraja({
-      env: (get("DARAJA_ENV")?.toLowerCase() ?? "sandbox") as "sandbox" | "production",
+      env: (get("DARAJA_ENV")?.toLowerCase() ?? "sandbox") as Env,
       consumerKey: get("DARAJA_CONSUMER_KEY") ?? "",
       consumerSecret: get("DARAJA_CONSUMER_SECRET") ?? "",
       shortcode: get("DARAJA_SHORTCODE"),
@@ -224,9 +337,13 @@ export class Daraja {
       initiatorName: get("DARAJA_INITIATOR_NAME"),
       securityCredential: get("DARAJA_SECURITY_CREDENTIAL"),
       callbackBaseUrl: get("DARAJA_CALLBACK_BASE_URL"),
+      callbackIps: get("DARAJA_CALLBACK_IPS"),
+      verifyAbove: get("DARAJA_VERIFY_ABOVE"),
       allowLiveMoneyMovement: get("DARAJA_ALLOW_LIVE_MONEY_MOVEMENT") === "true",
       readOnly: ["1", "true", "yes"].includes(get("DARAJA_READ_ONLY")?.toLowerCase() ?? ""),
-      approvalThreshold: threshold ? Number(threshold) : undefined,
+      approvalThreshold: kes("DARAJA_APPROVAL_THRESHOLD"),
+      dailyBudget: kes("DARAJA_DAILY_BUDGET"),
+      monthlyBudget: kes("DARAJA_MONTHLY_BUDGET"),
       allowedRecipients: get("DARAJA_ALLOWED_RECIPIENTS")?.split(","),
       ...overrides,
     });
@@ -271,10 +388,11 @@ export class Daraja {
     const api = VALIDATE_AS[path];
     if (api) {
       const problems = validate(api, payload);
-      if (problems.length) throw new Error("Request failed local validation (nothing was sent): " + problems.join("; "));
+      if (problems.length) throw notSent(new Error("Request failed local validation (nothing was sent): " + problems.join("; ")));
     }
     for (const attempt of [0, 1]) {
-      const token = await this.getToken(attempt === 1);
+      // No token: the payment request was not sent (or Daraja answered it 401, unprocessed).
+      const token = await this.getToken(attempt === 1).catch((exc) => { throw notSent(exc); });
       const { status, body } = await this.request(`${this.baseUrl}${path}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -318,30 +436,53 @@ export class Daraja {
     const found = await this.store.latestResult([rec.key, ...rec.ids]);
     const { _ids, ...response } = rec.response;
     const ids = (_ids as Record<string, string>) ?? idsFrom(rec.response);
-    return outcome(rec.key, rec.kind, rec.status, ids, found?.parsed ?? response, duplicate, found?.parsed);
+    const status: Reported = rec.status === "SENDING" ? "UNKNOWN" : rec.status; // sent, reply never saved (crash)
+    return this.outcome(rec.key, rec.kind, status, ids, found?.parsed ?? response, duplicate, found?.parsed);
   }
 
-  /** Send at most once per idempotency key (FAILED requests may be re-sent). */
-  private async sendOnce(kind: string, key: string, send: () => Promise<any>, extraIds: Record<string, string> = {}): Promise<Outcome> {
-    const previous = await this.store.getRequest(key);
-    if (previous && previous.status !== "FAILED") return this.recordOutcome(previous, true);
+  /**
+   * Send at most once per idempotency key (FAILED requests may be re-sent). The key is reserved (SENDING)
+   * before the request leaves, so racing calls and a crash between send and save never send twice.
+   */
+  private async sendOnce(kind: string, key: string, send: () => Promise<any>, extraIds: Record<string, string> = {},
+    ledger: { amount?: number; recipient?: string | null; overBudgetOk?: boolean | readonly ("daily" | "monthly")[] } = {}): Promise<Outcome> {
+    let previous: RequestRecord | undefined;
+    try {
+      previous = await this.store.reserve(key, kind, { ...ledger, budgets: budgets(this.guardrails) });
+    } catch (exc) {
+      // Another payout used the budget after guardPayout checked it.
+      if (exc instanceof BudgetExceededError) throw new GuardrailError(`${exc.message} Nothing was sent.`);
+      throw exc;
+    }
+    if (previous) return this.recordOutcome(previous, true);
+    const extra = Object.values(extraIds);
     let resp: any;
     try {
       resp = await send();
     } catch (exc) {
-      if (exc instanceof DarajaError) {
-        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: exc.body }, ids: Object.values(extraIds) });
+      if ((exc as { notSent?: boolean })?.notSent) {
+        // Nothing reached Daraja: release the key so it can be sent once the cause is fixed.
+        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: String(exc), _ids: extraIds }, ids: extra });
         throw exc;
       }
-      if (exc instanceof Error && exc.message.startsWith("Request failed local validation")) throw exc;
+      if (exc instanceof DarajaError) {
+        const b = exc.body as Record<string, any> | undefined;
+        if (exc.status >= 500 && !(b && typeof b === "object" && typeof b.errorCode === "string")) {
+          // A gateway error with no Daraja errorCode: the request may still have been processed.
+          await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc), body: exc.body }, ids: extra });
+          throw new Error(`Gateway error HTTP ${exc.status}, outcome UNKNOWN for '${key}': check before retrying`);
+        }
+        await this.store.saveRequest({ key, kind, status: "FAILED", response: { error: exc.body, _ids: extraIds }, ids: extra });
+        throw exc;
+      }
       // No answer: it may or may not have been processed.
-      await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc) }, ids: Object.values(extraIds) });
+      await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc) }, ids: extra });
       throw new Error(`Network error, outcome UNKNOWN for '${key}': check before retrying (${exc})`);
     }
     const ids = { ...idsFrom(resp), ...extraIds };
     const status = ackStatus(resp);
     await this.store.saveRequest({ key, kind, status, response: { ...resp, _ids: ids }, ids: Object.values(ids) });
-    return outcome(key, kind, status, ids, resp);
+    return this.outcome(key, kind, status, ids, resp);
   }
 
   // ---------------------------------------------------------------- auth, results
@@ -355,23 +496,69 @@ export class Daraja {
   /**
    * Feed a callback body from your webhook route. Stores the result and moves the matching request
    * to SUCCESS or FAILED. Reply to Daraja with `ack` straight away. Pass timeout: true for QueueTimeOutURL posts.
+   * With callbackIps set, pass sourceIp (the socket address) and forwardedFor (the X-Forwarded-For header):
+   * other sources throw CallbackSourceError (reply 403) and nothing is stored.
    */
-  async handleCallback(payload: Record<string, any>, options: { timeout?: boolean } = {}) {
+  async handleCallback(payload: Record<string, any>,
+    options: { timeout?: boolean; sourceIp?: string; forwardedFor?: string | null } = {}) {
+    if (!callbackSourceAllowed(this.callbackIps, options.sourceIp, options.forwardedFor)) {
+      throw new CallbackSourceError(`Callback refused from ${callbackSource(options.sourceIp, options.forwardedFor) ?? "an unknown address"}`);
+    }
     const parsed = parseCallback(payload);
     let status: Status = parsed.success ? "SUCCESS" : "FAILED";
     if (options.timeout) {
       status = "UNKNOWN"; // outcome not known: query before retrying
       parsed.note = "Queue timeout: outcome unknown - run transactionStatus before any retry.";
+    } else if (status === "SUCCESS" && parsed.kind === "stk" && this.verifyAbove !== undefined) {
+      // A replayed STK callback must not overwrite a confirmed or flagged verification row.
+      const cid = parsed.checkout_request_id ? String(parsed.checkout_request_id) : "";
+      const existing = cid ? await this.store.latestResult([cid]) : undefined;
+      const verStatus = (existing?.parsed.verification as Record<string, any> | undefined)?.status;
+      if (existing && (verStatus === "confirmed" || verStatus === "mismatch")) {
+        return { status: existing.status, parsed: existing.parsed, ack: { ResultCode: 0, ResultDesc: "Accepted" } };
+      }
+      status = await this.verifyStk(parsed, this.verifyAbove);
+    } else if (status === "SUCCESS" && parsed.kind === "c2b" && this.verifyAbove !== undefined) {
+      // A replayed C2B callback must not reopen a held, confirmed, or flagged verification row.
+      const existing = parsed.transaction_id ? await this.store.latestResult([c2bAlias(parsed.transaction_id)]) : undefined;
+      if (existing) {
+        return { status: existing.status, parsed: existing.parsed, ack: { ResultCode: 0, ResultDesc: "Accepted" } };
+      }
+      // The raw TransAmount: the parser turns a missing amount into 0, which would skip the check.
+      const verdict = c2bVerdict(this.verifyAbove, payload.TransAmount, parsed.transaction_id);
+      if (verdict.reason !== "not_required") {
+        status = verdict.status;
+        parsed.verification = c2bVerification(verdict, this.verifyAbove, parsed);
+      }
     }
-    await this.store.addResult(correlationIds(parsed), status, parsed);
+    const ids = correlationIds(parsed);
+    if (parsed.kind === "c2b" && parsed.verification && parsed.transaction_id) ids.push(c2bAlias(parsed.transaction_id));
+    await this.store.addResult(ids, status, parsed);
     return { status, parsed, ack: { ResultCode: 0, ResultDesc: "Accepted" } };
+  }
+
+  /** Status for a successful STK callback under verifyAbove, without any network call. */
+  private async verifyStk(parsed: Parsed, threshold: number): Promise<Status> {
+    const rec = await this.store.getRequest(String(parsed.checkout_request_id ?? ""));
+    const stored = rec?.amount ?? null;
+    const verdict = stkVerdict(threshold, parsed.amount, stored);
+    if (verdict.reason === "not_required") return "SUCCESS";
+    parsed.verification = verification(verdict, threshold, stored, parsed.amount);
+    if (verdict.status === "UNKNOWN") {
+      console.warn(`STK callback ${String(parsed.checkout_request_id)} flagged (${verdict.reason}): callback amount ${parsed.amount}, ` +
+        `sent ${stored}, phone ${maskPhone(parsed.phone as string | undefined)}`);
+      parsed.note = "Not trusted: the callback did not match the request we sent. Do not resend or deliver; " +
+        "check the receipt in the M-Pesa portal or with transactionStatus.";
+    }
+    return verdict.status;
   }
 
   /** Final status of a request by idempotency key or any Daraja ID. Queries Daraja for open STK requests when refresh is true. */
   async getResult(id: string, refresh = true): Promise<Outcome> {
     let rec = await this.store.getRequest(id);
     if (rec) {
-      if (rec.kind === "stk" && OPEN_STATUSES.includes(rec.status) && refresh && !(await this.store.latestResult([rec.key, ...rec.ids]))) {
+      const found = await this.store.latestResult([rec.key, ...rec.ids]);
+      if (rec.kind === "stk" && OPEN_STATUSES.includes(rec.status) && refresh && (!found || pendingVerification(found))) {
         const checkout = (rec.response._ids ?? idsFrom(rec.response)).checkout_request_id;
         if (checkout) {
           await this.stkQueryOnce(checkout);
@@ -380,10 +567,152 @@ export class Daraja {
       }
       return this.recordOutcome(rec, false);
     }
+    const c2b = await this.store.latestResult([c2bAlias(id)]);
+    if (c2b) return this.c2bOutcome(id, c2b, refresh);
     const found = await this.store.latestResult([id]);
-    if (found) return outcome(undefined, found.parsed.kind, found.status, { id }, found.parsed, false, found.parsed);
-    return { status: "UNKNOWN", duplicate: false, ids: { id },
+    if (found) {
+      const out = this.outcome(undefined, found.parsed.kind, found.status as Reported /* results are never SENDING */, { id }, found.parsed, false, found.parsed);
+      if (await this.unmatchedLargeResult(found.parsed)) {
+        out.status = "UNKNOWN";
+        out.message = "Not trusted (verifyAbove): a large Result for this receipt answers no request this client sent. " +
+          "Do not deliver; check the receipt in the M-Pesa portal.";
+      }
+      return out;
+    }
+    return { ...this.label(), status: "UNKNOWN", duplicate: false, ids: { id },
       message: "No request or callback with this ID in this store. If it was sent elsewhere, use stkQuery or transactionStatus." };
+  }
+
+  /** A Result at or above verifyAbove whose IDs match no request we sent: anyone who can post to the callback
+   * URL could have forged it, so a lookup by receipt must not report it as paid. A matched request with a stored
+   * amount must also agree with the Result's Amount. Same as Python. */
+  private async unmatchedLargeResult(parsed: Parsed): Promise<boolean> {
+    const amount = whole(((parsed.parameters ?? {}) as Record<string, unknown>).Amount);
+    if (this.verifyAbove === undefined || parsed.kind !== "result" || (amount !== undefined && amount < this.verifyAbove)) return false; // no Amount: must match a request
+    for (const i of [parsed.originator_conversation_id, parsed.conversation_id]) {
+      const rec = i ? await this.store.getRequest(String(i)) : undefined;
+      if (rec && (rec.amount == null || (amount !== undefined && whole(rec.amount) === amount))) return false;
+    }
+    return true;
+  }
+
+  /** A C2B payment held under verifyAbove, confirmed lazily by Transaction Status. Only a Result found by our
+   * own query's IDs counts: Results found by the receipt could be forged. */
+  private async c2bOutcome(id: string, found: { status: Status; parsed: Parsed }, refresh: boolean): Promise<Outcome> {
+    if (refresh && pendingVerification(found)) {
+      const parsed = found.parsed;
+      const ver = parsed.verification as Record<string, any>;
+      const ids = [id, c2bAlias(id)];
+      if (!ver.query_ids?.length) {
+        let q: Outcome | undefined;
+        try {
+          q = await this.transactionStatus({ transactionId: id });
+        } catch (err) {
+          if (programmerError(err)) throw err; // same boundary as Python's EXPECTED_ERRORS
+          console.warn(`C2B ${id}: Transaction Status not sent: ${(err as Error).message}`);
+        }
+        if (q?.status === "ACCEPTED" && Object.keys(q.ids).length) {
+          await this.store.addResult(ids, "ACCEPTED", { ...parsed, verification: { ...ver, query_ids: Object.values(q.ids) } });
+        } else if (q) console.warn(`C2B ${id}: Transaction Status not accepted (${q.status})`);
+      } else {
+        const answer = await this.store.latestResult(ver.query_ids);
+        if (answer) {
+          const params = (answer.parsed.parameters ?? {}) as Record<string, unknown>;
+          const query = { result_code: answer.status === "UNKNOWN" ? "timeout" : answer.parsed.result_code,
+            transaction_status: params.TransactionStatus, receipt: params.ReceiptNo, amount: params.Amount };
+          const verdict = c2bVerdict(ver.threshold, parsed.amount, id, query);
+          const final: Parsed = { ...parsed, verification: c2bVerification(verdict, ver.threshold, parsed, ver.query_ids, query) };
+          if (verdict.status === "UNKNOWN") {
+            console.warn(`C2B ${id} flagged (${verdict.reason}): callback amount ${parsed.amount}, status says ${query.receipt} ` +
+              `${query.amount}, phone ${maskPhone(parsed.msisdn as string | undefined)}`);
+            final.note = "Not trusted: Transaction Status did not confirm this payment. Do not deliver; check the receipt in the M-Pesa portal.";
+          }
+          await this.store.addResult(ids, verdict.status, final);
+        }
+      }
+      found = (await this.store.latestResult([c2bAlias(id)])) ?? found;
+    }
+    const out = this.outcome(undefined, "c2b", found.status as Reported, { id }, found.parsed, false, found.parsed);
+    const ver = (found.parsed.verification ?? {}) as Record<string, any>;
+    if (found.status === "ACCEPTED" && ver.status === "pending") {
+      out.message = "Large C2B payment (verifyAbove): Transaction Status is confirming it. NOT yet confirmed - do not deliver. " +
+        `Check again with getResult('${id}'). The query's answer must reach handleCallback (callbackBaseUrl).`;
+    } else if (found.status === "UNKNOWN" && ver.status === "mismatch") {
+      out.message = `Not trusted (${ver.reason}): Transaction Status did not confirm this C2B payment. Do not deliver; ` +
+        "check the receipt in the M-Pesa portal.";
+    }
+    return out;
+  }
+
+  /**
+   * Stored requests newest first, each with its latest result. Phones are masked unless full is true.
+   * Needs a store with listRequests (MemoryStore has it).
+   */
+  async listRequests(filter: RequestFilter = {}, full = false) {
+    if (!this.store.listRequests) throw new Error("This store has no listRequests; add it to use history.");
+    const rows = await this.store.listRequests(filter);
+    return Promise.all(rows.map(async (r) => {
+      const found = await this.store.latestResult([r.key, ...r.ids]);
+      const p: Record<string, any> = found?.parsed ?? {};
+      return {
+        key: r.key, kind: r.kind, status: r.status, attempts: r.attempts ?? 1, created_at: r.createdAt, updated_at: r.updatedAt, ids: r.ids,
+        phone: full ? p.phone ?? null : maskPhone(p.phone),
+        amount: p.amount ?? null,
+        result: found ? { status: found.status, result_code: p.result_code ?? null, result_desc: p.result_desc ?? null,
+          receipt: p.receipt ?? p.transaction_id ?? null } : null,
+      };
+    }));
+  }
+
+  /**
+   * The append-only approval log, newest first: every payout guard decision. Phones inside the summary are
+   * masked unless full is true. Needs a store with listApprovals (MemoryStore has it).
+   */
+  async listApprovals(filter: ApprovalFilter = {}, full = false) {
+    if (!this.store.listApprovals) throw new Error("This store has no listApprovals; add it to use the approval log.");
+    for (const name of ["since", "until"] as const) {
+      const v = filter[name];
+      if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v))) throw new Error(`${name} must be Unix seconds, got ${JSON.stringify(v)}`);
+    }
+    const rows = await this.store.listApprovals(filter);
+    return rows.map((a) => ({
+      id: a.id, key: a.key, client: a.client, decision: a.decision, created_at: a.createdAt,
+      summary: full ? a.summary : a.summary.replace(/\b254[17]\d{8}\b/g, (m) => maskPhone(m) ?? ""),
+    }));
+  }
+
+  /**
+   * Payouts counted as spent (B2C, B2B, tax; not FAILED), totalled per EAT day, month and kind, plus what is
+   * left of the budgets. since inclusive, until exclusive (Unix seconds). fee sums only fees Daraja reported.
+   */
+  async spend(filter: { since?: number; until?: number; kind?: string } = {}) {
+    if (!this.store.ledger || !this.store.spent) throw new Error("This store has no ledger/spent; add them to use spend.");
+    for (const name of ["since", "until"] as const) {
+      const v = filter[name];
+      if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v))) throw new Error(`${name} must be Unix seconds, got ${JSON.stringify(v)}`);
+    }
+    if (filter.since !== undefined && filter.until !== undefined && filter.until <= filter.since) throw new Error("until must be after since");
+    type Total = Record<string, string | number>;
+    const groups: Record<"days" | "months" | "kinds", Map<string, Total>> = { days: new Map(), months: new Map(), kinds: new Map() };
+    for (const r of await this.store.ledger(filter)) {
+      const day = new Date(periodStarts(r.createdAt).daily * 1000 + 3 * 3600_000).toISOString().slice(0, 10);
+      for (const [g, label, name] of [["days", "date", day], ["months", "month", day.slice(0, 7)], ["kinds", "kind", r.kind]] as const) {
+        let t = groups[g].get(name);
+        if (!t) groups[g].set(name, t = { [label]: name, amount: 0, fee: 0, count: 0, unknown_fee_count: 0 });
+        (t.amount as number) += r.amount;
+        (t.count as number) += 1;
+        if (r.fee === null) (t.unknown_fee_count as number) += 1;
+        else (t.fee as number) += r.fee;
+      }
+    }
+    const spent = await this.store.spent();
+    const limits = budgets(this.guardrails) ?? {};
+    return {
+      since: filter.since ?? null, until: filter.until ?? null,
+      days: [...groups.days.values()], months: [...groups.months.values()], kinds: [...groups.kinds.values()],
+      budgets: Object.fromEntries(Object.entries(limits).map(([p, limit]) =>
+        [p, { limit, spent: spent[p as "daily"], remaining: Math.max(limit - spent[p as "daily"], 0) }])),
+    };
   }
 
   // ---------------------------------------------------------------- STK Push
@@ -401,7 +730,24 @@ export class Daraja {
     const parsed: Parsed = { kind: "stk", source: "stk_query", success: code === "0", result_code: code,
       result_desc: resp.ResultDesc ?? null, checkout_request_id: checkoutRequestId,
       merchant_request_id: resp.MerchantRequestID ?? null, explanation: explainCode(code) };
-    await this.store.addResult(correlationIds(parsed), code === "0" ? "SUCCESS" : "FAILED", parsed);
+    let status: Status = code === "0" ? "SUCCESS" : "FAILED";
+    const known = await this.store.latestResult([checkoutRequestId]);
+    if (known && pendingVerification(known)) { // a large STK callback waiting for this answer (verifyAbove)
+      const ver = known.parsed.verification as Verification;
+      const verdict = stkVerdict(ver.threshold, ver.callback_amount, ver.stored_amount, code);
+      status = verdict.status;
+      const merged: Parsed = { ...known.parsed, success: status === "SUCCESS",
+        verification: verification(verdict, ver.threshold, ver.stored_amount, ver.callback_amount),
+        query: { result_code: code, result_desc: resp.ResultDesc ?? null } };
+      if (status === "UNKNOWN") {
+        console.warn(`STK callback ${checkoutRequestId} flagged (query_disagrees): STK Query returned ${code}`);
+        merged.note = "Not trusted: STK Query does not confirm this callback. Do not resend or deliver; " +
+          "check the receipt in the M-Pesa portal or with transactionStatus.";
+      }
+      await this.store.addResult(correlationIds(merged), status, merged);
+      return [merged, resp];
+    }
+    await this.store.addResult(correlationIds(parsed), status, parsed);
     return [parsed, resp];
   }
 
@@ -421,7 +767,8 @@ export class Daraja {
       AccountReference: a.accountReference.slice(0, 12),
       TransactionDesc: (a.description ?? "Payment").slice(0, 13),
     };
-    return this.sendOnce("stk", key, () => this.post("/mpesa/stkpush/v1/processrequest", body));
+    // The amount is kept for verifyAbove; stk is not budgeted.
+    return this.sendOnce("stk", key, () => this.post("/mpesa/stkpush/v1/processrequest", body), {}, { amount: body.Amount });
   }
 
   /** STK Push, then wait for SUCCESS / FAILED / UNKNOWN using callbacks (handleCallback) or STK Query. */
@@ -434,7 +781,8 @@ export class Daraja {
     const deadline = started + Math.min(Math.max(a.timeoutS ?? STK_WAIT_DEFAULT_S, 10), STK_WAIT_MAX_S) * 1000;
     let nextQuery = started + t.queryAfterMs;
     while (Date.now() < deadline) {
-      if (await this.store.latestResult([checkout])) break;
+      const found = await this.store.latestResult([checkout]);
+      if (found && !pendingVerification(found)) break;
       if (Date.now() >= nextQuery) {
         if ((await this.stkQueryOnce(checkout))[0]) break;
         nextQuery = Date.now() + t.queryEveryMs;
@@ -449,16 +797,74 @@ export class Daraja {
     return rec ? this.recordOutcome(rec, sent.duplicate) : sent;
   }
 
+  private requireReceiver(...explicitUrls: (string | undefined)[]) {
+    if (!this.opts.callbackBaseUrl || explicitUrls.some(Boolean)) {
+      throw new Error("wait: true needs callbacks fed to handleCallback: set callbackBaseUrl (DARAJA_CALLBACK_BASE_URL, " +
+        "or run `mpesa dev`) and don't pass resultUrl/timeoutUrl.");
+    }
+  }
+
+  /**
+   * Wait for the Result callback of an ACCEPTED request; never resends it. With queryStatus, one
+   * Transaction Status query by OriginatorConversationID runs after timing.fallbackAfterMs (30s).
+   * At the deadline the request becomes UNKNOWN, never FAILED.
+   */
+  async waitFor(sent: Outcome, timeoutS = STK_WAIT_DEFAULT_S, queryStatus = false): Promise<Outcome> {
+    let rec = sent.idempotency_key ? await this.store.getRequest(sent.idempotency_key) : undefined;
+    if (sent.status !== "ACCEPTED" || !rec) return sent;
+    const t = { pollMs: 2000, fallbackAfterMs: 30_000, maxWaitMs: STK_WAIT_MAX_S * 1000, ...this.opts.timing };
+    const ids = [rec.key, ...rec.ids];
+    const ocid = (rec.response._ids ?? {}).originator_conversation_id as string | undefined;
+    // Query by OCID; a reversal without one queries its original receipt instead.
+    const query = ocid ? { originalConversationId: ocid }
+      : rec.kind === "reversal" ? { transactionId: rec.key.replace(/^reversal:/, "") } : undefined;
+    const settled = ocid ? STATUS_SETTLED : REVERSAL_BY_RECEIPT_SETTLED;
+    const started = Date.now();
+    const deadline = started + Math.min(Math.max(timeoutS, 10) * 1000, t.maxWaitMs);
+    let fallbackAt = queryStatus && query ? started + t.fallbackAfterMs : undefined;
+    let statusIds: string[] = [];
+    while (Date.now() < deadline) {
+      if (await this.store.latestResult(ids)) break;
+      if (fallbackAt !== undefined && Date.now() >= fallbackAt) {
+        fallbackAt = undefined;
+        try {
+          const q = await this.transactionStatus(query!);
+          if (q.status === "ACCEPTED") statusIds = [...Object.values(q.ids), q.idempotency_key ?? ""].filter(Boolean);
+        } catch { /* the query failing leaves the payout open; it ends UNKNOWN */ }
+      }
+      if (statusIds.length) {
+        const found = await this.store.latestResult(statusIds);
+        const verdict = found && statusVerdict(found.parsed, settled);
+        if (verdict) {
+          await this.store.addResult(rec.ids, verdict[0], verdict[1]); // the current attempt's IDs, never the bare key
+          break;
+        }
+      }
+      await sleep(t.pollMs);
+    }
+    rec = (await this.store.getRequest(rec.key)) ?? rec;
+    const timedOut = rec.status === "ACCEPTED" && !(await this.store.latestResult(ids));
+    if (timedOut) {
+      await this.store.saveRequest({ ...rec, status: "UNKNOWN" });
+      rec = (await this.store.getRequest(rec.key)) ?? rec;
+    }
+    const out = await this.recordOutcome(rec, sent.duplicate);
+    return timedOut ? { ...out, message: `No callback yet. ${out.message}` } : out;
+  }
+
   /** Final status of an STK Push. ACCEPTED means Safaricom is still processing it. */
   async stkQuery(checkoutRequestId: string): Promise<Outcome> {
     const ids = { checkout_request_id: checkoutRequestId };
     const known = await this.store.latestResult([checkoutRequestId]);
     if (known && (known.status === "SUCCESS" || known.status === "FAILED")) {
-      return outcome(undefined, "stk", known.status, ids, known.parsed, false, known.parsed);
+      return this.outcome(undefined, "stk", known.status, ids, known.parsed, false, known.parsed);
     }
     const [parsed, reply] = await this.stkQueryOnce(checkoutRequestId);
-    if (parsed) return outcome(undefined, "stk", parsed.success ? "SUCCESS" : "FAILED", ids, parsed, false, parsed);
-    return { status: "ACCEPTED", duplicate: false, ids, raw: reply && typeof reply === "object" ? reply : { response: reply },
+    if (parsed) {
+      const status = (await this.store.latestResult([checkoutRequestId]))?.status ?? (parsed.success ? "SUCCESS" : "FAILED");
+      return this.outcome(undefined, "stk", status as Reported, ids, parsed, false, parsed); // UNKNOWN when a verification failed
+    }
+    return { ...this.label(), status: "ACCEPTED", duplicate: false, ids, raw: reply && typeof reply === "object" ? reply : { response: reply },
       message: `Safaricom says: ${reply?.errorMessage ?? "not final yet"}. Ask again in about 15 seconds.` };
   }
 
@@ -475,7 +881,7 @@ export class Daraja {
 
   /** Simulate a customer C2B payment. Sandbox only. */
   async c2bSimulate(a: { amount: number; phone?: string; billRef?: string; command?: TransactionType; shortcode?: string }) {
-    if (this.env !== "sandbox") throw new GuardrailError("c2bSimulate only works in the sandbox");
+    if (this.env === "production") throw new GuardrailError("c2bSimulate only works in the sandbox or simulator");
     const command = a.command ?? "CustomerPayBillOnline";
     return this.post("/mpesa/c2b/v2/simulate", {
       ShortCode: a.shortcode ?? this.opts.shortcode, CommandID: command, Amount: validateAmount(a.amount),
@@ -484,16 +890,54 @@ export class Daraja {
     });
   }
 
+  /** C2B transactions for a window ('YYYY-MM-DD HH:MM:SS', EAT) via Pull Transactions; one page from offset. */
+  async pullTransactions(a: { start: string; end: string; offset?: number; shortcode?: string }) {
+    return this.post("/pulltransactions/v1/query", {
+      ShortCode: a.shortcode ?? this.opts.shortcode, StartDate: a.start, EndDate: a.end, OffSetValue: String(a.offset ?? 0),
+    });
+  }
+
+  /**
+   * Pull every page of C2B transactions for [since, until) (Unix seconds; until defaults to now) and match them by
+   * receipt to stored results. Reports missing, unconfirmed and amount_mismatch; never changes a record.
+   * Phones are masked unless full is true. Needs a store with receipts (MemoryStore has it).
+   */
+  async reconcile(a: { since: number; until?: number; shortcode?: string; full?: boolean }) {
+    if (!this.store.receipts) throw new Error("This store has no receipts; add it to use reconcile.");
+    const until = a.until ?? Date.now() / 1000;
+    for (const [name, v] of [["since", a.since], ["until", until]] as const) {
+      if (typeof v !== "number" || !Number.isFinite(v)) throw new Error(`${name} must be Unix seconds, got ${JSON.stringify(v)}`);
+    }
+    if (until <= a.since) throw new Error("until must be after since");
+    const fmt = (t: number) => timestamp(new Date(t * 1000)).replace(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/, "$1-$2-$3 $4:$5:$6");
+    const shortcode = a.shortcode ?? this.opts.shortcode;
+    const start = fmt(Math.floor(a.since)), end = fmt(Math.ceil(until));  // Pull takes whole seconds
+    const rows: unknown[] = [];
+    for (let pages = 0; ; pages++) {
+      if (pages >= MAX_PULL_PAGES) throw new Error(`Pull Transactions returned more than ${MAX_PULL_PAGES} pages; use a shorter range`);
+      const reply = await this.pullTransactions({ start, end, offset: rows.length, shortcode });
+      const page = pullRows(reply?.Response);
+      if (!page.length) break;
+      rows.push(...page);
+    }
+    const out = reconcile(rows, await this.store.receipts({ since: a.since, until: a.until }));
+    if (!a.full) for (const m of out.missing) m.phone = maskPhone(m.phone as string | number | null);
+    return wrapUntrusted({ since: start, until: end, shortcode, ...out });
+  }
+
   // ---------------------------------------------------------------- payouts
 
   /** Pay a customer wallet (or Pochi la Biashara). Repeating idempotencyKey never pays twice. */
   async b2cPayment(a: B2cArgs): Promise<Outcome> {
     guardMoney(this.guardrails);
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     if (!a.idempotencyKey) throw new Error("idempotencyKey is required for B2C (e.g. 'refund-order-1042')");
     const msisdn = normalizePhone(a.phone);
     const what = a.refundOf ? `Refund of ${a.refundOf}` : "Payout";
-    await guardPayout(this.guardrails, this.store, a.idempotencyKey, a.amount, msisdn,
-      `${what}: KES ${a.amount.toLocaleString("en-KE")} to ${msisdn}`);
+    // Validated before any guard, so the budget sums and records a number (a string like "600" would not count).
+    const amount = validateAmount(a.amount, 10);
+    const over = await guardPayout(this.guardrails, this.store, a.idempotencyKey, amount, msisdn,
+      `${what}: KES ${amount.toLocaleString("en-KE")} to ${msisdn}`, "b2c");
     const [name, cred] = this.initiator();
     const command = a.command ?? "BusinessPayment";
     const path = command === "BusinessPayToPochi" ? "/mpesa/b2pochi/v1/paymentrequest" : "/mpesa/b2c/v3/paymentrequest";
@@ -503,7 +947,7 @@ export class Daraja {
       InitiatorName: name,
       SecurityCredential: cred,
       CommandID: command,
-      Amount: validateAmount(a.amount, 10),
+      Amount: amount,
       PartyA: a.partyA ?? this.opts.shortcode,
       PartyB: msisdn,
       Remarks: (a.refundOf ? `Refund ${a.refundOf} ${a.remarks}` : a.remarks).slice(0, 100) || "Payment",
@@ -511,7 +955,9 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/b2c/result"),
       Occassion: (a.occasion ?? "").slice(0, 100), // Daraja's spelling
     };
-    return this.sendOnce("b2c", a.idempotencyKey, () => this.post(path, body), { originator_conversation_id: ocid });
+    const sent = await this.sendOnce("b2c", a.idempotencyKey, () => this.post(path, body), { originator_conversation_id: ocid },
+      { amount, recipient: msisdn, overBudgetOk: over });
+    return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
 
   /** Pay a business: Paybill, Till, B2C utility top-up, or KRA tax (receiver 572572, accountReference = PRN). */
@@ -527,8 +973,11 @@ export class Daraja {
       throw new Error("idempotencyKey is required for B2B payments (e.g. 'supplier-inv-778')");
     }
     guardMoney(this.guardrails);
-    await guardPayout(this.guardrails, this.store, key, a.amount, receiver,
-      `Payment: KES ${a.amount.toLocaleString("en-KE")} to ${receiver} (${a.accountReference})`);
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
+    const kind = command === "PayTaxToKRA" ? "tax" : "b2b";
+    const amount = validateAmount(a.amount); // before any guard, as in b2cPayment
+    const over = await guardPayout(this.guardrails, this.store, key, amount, receiver,
+      `Payment: KES ${amount.toLocaleString("en-KE")} to ${receiver} (${a.accountReference})`, kind);
     const [name, cred] = this.initiator();
     const body: Record<string, any> = {
       Initiator: name,
@@ -536,7 +985,7 @@ export class Daraja {
       CommandID: command,
       SenderIdentifierType: "4",
       RecieverIdentifierType: command === "BusinessBuyGoods" ? "2" : "4", // Daraja's spelling
-      Amount: validateAmount(a.amount),
+      Amount: amount,
       PartyA: a.partyA ?? this.opts.shortcode,
       PartyB: receiver,
       AccountReference: a.accountReference,
@@ -545,24 +994,28 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/b2b/result"),
     };
     if (a.requesterPhone) body.Requester = normalizePhone(a.requesterPhone);
-    return this.sendOnce(command === "PayTaxToKRA" ? "tax" : "b2b", key, () => this.post(path, body));
+    const sent = await this.sendOnce(kind, key, () => this.post(path, body), {},
+      { amount, recipient: receiver, overBudgetOk: over });
+    return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
 
   // ---------------------------------------------------------------- ops
 
-  private async queued(kind: string, path: string, body: Record<string, any>): Promise<Outcome> {
+  private async queued(kind: string, path: string, body: Record<string, any>, w: WaitArgs = {}): Promise<Outcome> {
     const resp = await this.post(path, body);
     const key = `${kind}:${randomUUID()}`;
     const ids = idsFrom(resp);
     const status = ackStatus(resp);
-    await this.store.saveRequest({ key, kind, status, response: resp, ids: Object.values(ids) });
-    return outcome(key, kind, status, ids, resp);
+    await this.store.saveRequest({ key, kind, status, response: { ...resp, _ids: ids }, ids: Object.values(ids) });
+    const sent = this.outcome(key, kind, status, ids, resp);
+    return w.wait ? this.waitFor(sent, w.timeoutS) : sent;
   }
 
   /** Ask M-Pesa for the final state of a transaction. The answer arrives on the ResultURL. */
   async transactionStatus(a: { transactionId?: string; originalConversationId?: string; identifierType?: "1" | "2" | "4";
-    partyA?: string; resultUrl?: string; timeoutUrl?: string }): Promise<Outcome> {
+    partyA?: string; resultUrl?: string; timeoutUrl?: string } & WaitArgs): Promise<Outcome> {
     if (!a.transactionId && !a.originalConversationId) throw new Error("Provide transactionId or originalConversationId");
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     const [name, cred] = this.initiator();
     return this.queued("status", "/mpesa/transactionstatus/v1/query", {
       Initiator: name, SecurityCredential: cred, CommandID: "TransactionStatusQuery",
@@ -571,24 +1024,26 @@ export class Daraja {
       ResultURL: this.callback(a.resultUrl, "/mpesa/status/result"),
       QueueTimeOutURL: this.callback(a.timeoutUrl, "/mpesa/status/timeout"),
       Remarks: "Status check", Occasion: "",
-    });
+    }, a);
   }
 
   /** Request shortcode balances. Parsed balances arrive via handleCallback, then getResult. */
-  async accountBalance(a: { partyA?: string; resultUrl?: string; timeoutUrl?: string } = {}): Promise<Outcome> {
+  async accountBalance(a: { partyA?: string; resultUrl?: string; timeoutUrl?: string } & WaitArgs = {}): Promise<Outcome> {
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     const [name, cred] = this.initiator();
     return this.queued("balance", "/mpesa/accountbalance/v1/query", {
       Initiator: name, SecurityCredential: cred, CommandID: "AccountBalance",
       PartyA: a.partyA ?? this.opts.shortcode, IdentifierType: "4", Remarks: "Balance check",
       ResultURL: this.callback(a.resultUrl, "/mpesa/balance/result"),
       QueueTimeOutURL: this.callback(a.timeoutUrl, "/mpesa/balance/timeout"),
-    });
+    }, a);
   }
 
   /** Reverse a whole C2B payment. One reversal per transactionId: repeats return the stored request. */
   async reverseTransaction(a: { transactionId: string; amount: number; remarks: string; receiverShortcode?: string;
-    resultUrl?: string; timeoutUrl?: string }): Promise<Outcome> {
+    resultUrl?: string; timeoutUrl?: string } & WaitArgs): Promise<Outcome> {
     guardMoney(this.guardrails);
+    if (a.wait) this.requireReceiver(a.resultUrl, a.timeoutUrl);
     const key = `reversal:${a.transactionId}`;
     await guardPayout(this.guardrails, this.store, key, a.amount, null,
       `Reversal of ${a.transactionId}: KES ${a.amount.toLocaleString("en-KE")}`);
@@ -601,8 +1056,20 @@ export class Daraja {
       QueueTimeOutURL: this.callback(a.timeoutUrl, "/mpesa/reversal/timeout"),
       Remarks: a.remarks.slice(0, 100),
     };
-    return this.sendOnce("reversal", key, () => this.post("/mpesa/reversal/v1/request", body));
+    const sent = await this.sendOnce("reversal", key, () => this.post("/mpesa/reversal/v1/request", body));
+    return a.wait ? this.waitFor(sent, a.timeoutS, true) : sent;
   }
+}
+
+/** Map a Transaction Status Result onto the original request, or undefined if it doesn't settle it. */
+export function statusVerdict(parsed: Parsed, settled: Record<string, Status> = STATUS_SETTLED): [Status, Parsed] | undefined {
+  if (!parsed.success) return undefined; // the query itself failed (e.g. not found yet)
+  const params = (parsed.parameters ?? {}) as Record<string, any>;
+  const name = String(params.TransactionStatus ?? "");
+  if (!Object.hasOwn(settled, name)) return undefined; // own keys only: "constructor" is not a status
+  const status = settled[name];
+  return [status, { ...parsed, receipt: params.ReceiptNo ?? parsed.transaction_id,
+    note: `From Transaction Status: ${params.TransactionStatus}` }];
 }
 
 export type { Approver };

@@ -1,6 +1,10 @@
 ---
 name: daraja-b2c
 description: Implements Safaricom Daraja B2C payouts from a business shortcode to customers' M-Pesa wallets (BusinessPayment, SalaryPayment, PromotionPayment) and to Pochi la Biashara (B2Pochi). Covers the initiator and SecurityCredential, OriginatorConversationID idempotency, Result and QueueTimeOut callbacks, and result codes 2001, 2040, 8006 and 21. Use for refunds, salaries, withdrawals, winnings, commissions or any business-to-person disbursement.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; B2C v3"
 ---
 
 # B2C: Business to Customer
@@ -83,7 +87,7 @@ Money leaves your account, so **the outcome must be known before any retry.**
 
 ## MCP
 
-`idempotency_key` is **required** (e.g. `refund-order-1042`). Repeating it never pays twice. An ACCEPTED or UNKNOWN payout is returned as `duplicate: true` and not re-sent. Read the outcome with `mpesa_get_result(<key>)`.
+`idempotency_key` is **required** (e.g. `refund-order-1042`). Repeating it never pays twice. An ACCEPTED or UNKNOWN payout is returned as `duplicate: true` and not re-sent. Read the outcome with `mpesa_get_result(<key>)`, or pass `wait=True` (needs the built-in callback receiver) to get SUCCESS / FAILED / UNKNOWN in one call; it asks Transaction Status once if no callback arrives, and never resends.
 
 
 `mpesa_b2c_payment(phone, amount, remarks, idempotency_key, command=…)` creates a fresh `OriginatorConversationID` for each attempt and returns it in `ids`. `mpesa_transaction_status(original_conversation_id=…)` resolves UNKNOWN outcomes.

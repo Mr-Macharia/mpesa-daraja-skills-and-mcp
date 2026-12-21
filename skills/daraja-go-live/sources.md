@@ -1,0 +1,15 @@
+# Sources for daraja-go-live
+
+All checked 2026-12-20. Safaricom's own pages (safaricom.co.ke, the Daraja portal's go-live screens, the Paybill requirements PDF) could not be read when these sources were checked: they refused automated access or need a login. So every Safaricom process fact in the skill rests on the third-party sources below, and is marked **Unconfirmed** there. Recheck against Safaricom and update the date when you can.
+
+| Id | Source | Type | Used for |
+|---|---|---|---|
+| S1 | [Angazé, "Daraja sandbox to production" (15 May 2026)](https://www.angaze.co/blog/daraja-sandbox-to-production) | third-party guide | Paybill and Till costs, Go Live steps, approval times (stated as 1–3 working days, 3–10 in practice), values that change in production |
+| S2 | Search summary of [mctaba Daraja production checklist](https://mctaba.com/learn/mpesa/daraja-production-checklist), [Code With Karani](https://www.codewithkarani.com/blog/mpesa-invalid-access-token-after-going-live) and [mwaiseghegift B2C docs](https://github.com/mwaiseghegift/safaricom-daraja-django-nextjs/blob/main/documentation/b2c/b2c.md) | third-party guides (pages not opened individually) | org-portal admin username and OTP, Till store number, B2C/B2B enabled separately via apisupport@safaricom.co.ke, B2C needs a disbursing shortcode, products needing separate requests |
+| S3 | Search summary of [Kenya Times](https://thekenyatimes.com/national/how-to-apply-for-m-pesa-till-and-pay-bill-numbers/), [paybillke.com](https://paybillke.com/guides/apply-for-mpesa-paybill-till) and [Safaricom requirements PDF, 2019](https://www.safaricom.co.ke/images/Downloads/Resources_Downloads/Paybill_Requirements.pdf) (not opened: 403) | third-party guides; official PDF unread | documents, application channels, personal accounts not usable for APIs, processing time |
+| S4 | Search summary of [mobilemoney.co.ke Paybill charges](https://mobilemoney.co.ke/guides/lipa-na-mpesa-paybill-charges-and-limits/) and [business.co.ke, Aug 2026 cuts](https://business.co.ke/safaricom-cuts-m-pesa-business-fees-by-up-to-50-from-august-2026/) | third-party, said to copy Safaricom's tariff | Paybill tariff bands (max KES 108), Buy Goods merchant rate and cap |
+| S5 | Search summary of [Techweez, 4 Aug 2026](https://techweez.com/2026/08/04/safaricom-cuts-pochi-la-biashara-charges/) and [tech-ish, 1 Aug 2026](https://tech-ish.com/2026/08/01/mpesa-pochi-buy-goods-tariff-cuts-2026/) | news | Pochi promotional tariff 1 Aug – 31 Oct 2026; nothing found on Pochi as a Daraja shortcode |
+| S6 | [MpesaFlow docs, "Paybill / Till Application"](https://mpesaflow.mintlify.app/daraja/going-live) | third-party docs | document list, email route (M-PESABusiness@safaricom.co.ke, cc paybill@safaricom.co.ke), 72-hour processing |
+| S7 | This kit: `mcp-server/src/mpesa_mcp/client.py` (base URLs) and `server.py` (`DARAJA_ALLOW_LIVE_MONEY_MOVEMENT` guard) | repository code | production base URL, environment switch |
+
+Where sources disagree (document list, approval time), the skill says so rather than picking one.

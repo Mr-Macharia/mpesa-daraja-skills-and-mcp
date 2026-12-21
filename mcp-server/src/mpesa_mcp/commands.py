@@ -29,7 +29,9 @@ import typer
 from rich.console import Console, Group
 from rich.json import JSON
 from rich.live import Live
+from rich.markup import escape
 from rich.panel import Panel
+from rich.spinner import Spinner
 from rich.table import Table
 
 from . import cli, settings, ui
@@ -138,7 +140,7 @@ def _fail(message: str, as_json: bool = False) -> None:
     if as_json:
         _print_json({"error": message})
     else:
-        err.print(f"[red]✗[/] {message}")
+        err.print(f"[red]✗[/] {escape(message)}")
     raise typer.Exit(1)
 
 
@@ -160,6 +162,8 @@ def _show_outcome(out: Any, as_json: bool) -> None:
         grid.add_row("key", out.idempotency_key)
     for name, value in out.ids.items():
         grid.add_row(name.replace("_", " "), value)
+    if out.simulated:
+        grid.add_row("note", "[bold magenta]SIMULATED[/]: local simulator, no real money moved")
     if out.duplicate:
         grid.add_row("note", "duplicate: this key was already sent, nothing new was sent")
     grid.add_row("", "")
@@ -271,6 +275,8 @@ def status(as_json: JsonOpt = False) -> None:
                      "source": settings.SOURCES.get(key) if value else None})
     key, secret = os.environ.get("DARAJA_CONSUMER_KEY", ""), os.environ.get("DARAJA_CONSUMER_SECRET", "")
     env = os.environ.get("DARAJA_ENV", "sandbox").strip().lower() or "sandbox"
+    if env == "simulator":  # any keys work against `mpesa mock`
+        key, secret = key or "simulator", secret or "simulator"
     if key and secret:
         with console.status("Checking keys with Daraja…") if not as_json else _nothing():
             ok, message = cli.check_keys(env, key, secret)
@@ -330,6 +336,38 @@ def serve(
         run(host, port)
     except RuntimeError as exc:
         _fail(str(exc))
+
+
+@app.command(rich_help_panel="Run")
+def mock(
+    host: Annotated[str, typer.Option(help="Address to listen on.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8790,
+    token_ttl: Annotated[int, typer.Option(help="Seconds each OAuth token lasts (small values test refresh).")] = 3599,
+    scenarios: Annotated[Path | None, typer.Option(help='JSON scenario file: {"rules": [{"phone", "outcome", "delay"}]}.')] = None,
+) -> None:
+    """Run a local M-Pesa simulator: Daraja's paths and payloads, no Safaricom account."""
+    from .simulator import Simulator, World, load_scenarios
+
+    try:
+        rules = load_scenarios(scenarios) if scenarios else []
+    except ValueError as exc:
+        _fail(str(exc))
+    try:
+        sim = Simulator(World(token_ttl=token_ttl, scenarios=rules), host, port)
+    except OSError as exc:
+        _fail(f"cannot listen on {host}:{port}: {exc}")
+    loopback = host in ("127.0.0.1", "localhost")
+    if not loopback:  # no auth, and it posts callbacks to any URL a request names
+        console.print(f"[yellow]Warning:[/] listening on {host} lets other machines use this simulator, "
+                      "including as a relay that POSTs to any URL. Use the default 127.0.0.1 unless you need this.")
+    local = sim.url if loopback else f"http://127.0.0.1:{sim.port}"  # the client accepts only loopback URLs
+    console.print(f"[bold magenta]SIMULATED[/] M-Pesa listening on [bold]{sim.url}[/]\n"
+                  f"In another terminal: [cyan]export DARAJA_ENV=simulator DARAJA_SIMULATOR_URL={local}[/]\n"
+                  "Keys, shortcode 174379 and its passkey default automatically. Callbacks may be http://localhost. Ctrl+C stops.")
+    try:
+        sim.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 def start_tunnel(port: int, timeout: float = 30) -> tuple[subprocess.Popen, str]:
@@ -533,7 +571,6 @@ STK_STAGES = ("Sent to Safaricom", "Accepted by Daraja", "Customer enters PIN", 
 
 def _stk_screen(stage: int, elapsed: float, out: Any = None, phone: str = "", amount: int = 0) -> Panel:
     """The STK Push as four stages that light up as they happen. Stage 1 (accepted) is not paid."""
-    from rich.spinner import Spinner
 
     from . import server
 
@@ -602,6 +639,31 @@ def pay_stk(
     _show_outcome(out, as_json)
 
 
+WaitOpt = Annotated[bool, typer.Option("--wait", help="Wait for the final result (needs the callback receiver).")]
+TimeoutOpt = Annotated[int, typer.Option("--timeout", help="Seconds to wait, 10-300.")]
+
+
+async def _wait_live(coro, title: str, timeout: int):
+    """Spinner while a wait=True tool call runs; Ctrl+C stops waiting, never the request."""
+    started = time.monotonic()
+    task = asyncio.create_task(coro)
+    with Live(console=console, refresh_per_second=10) as live:
+        while not task.done():
+            grid = Table.grid(padding=(0, 2))
+            grid.add_row(Spinner("dots", style=ui.ORANGE), "Waiting for the result callback",
+                         f"[dim]{int(time.monotonic() - started)}s of up to {timeout}s[/]")
+            live.update(ui.panel(grid, title=title, subtitle="Ctrl+C stops waiting, not the request"))
+            await asyncio.sleep(0.1)
+        live.update("")
+    return task.result()
+
+
+def _run_waiting(coro, title: str, wait: bool, timeout: int, as_json: bool):
+    if wait and not as_json and console.is_terminal:
+        return _run_tool(_wait_live(coro, title, timeout), as_json)
+    return _run_tool(coro, as_json)
+
+
 @pay_app.command("b2c")
 def pay_b2c(
     phone: Annotated[str, typer.Argument(help="Recipient phone.")],
@@ -610,13 +672,16 @@ def pay_b2c(
     remarks: Annotated[str, typer.Option()] = "Payment",
     refund_of: Annotated[str | None, typer.Option(help="Original M-Pesa receipt, for a refund.")] = None,
     command: Annotated[str, typer.Option(help="BusinessPayment, SalaryPayment, PromotionPayment or BusinessPayToPochi.")] = "BusinessPayment",
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
     as_json: JsonOpt = False,
 ) -> None:
     """Pay a customer's M-Pesa wallet (B2C)."""
     from . import server
 
-    out = _run_tool(server.b2c_payment(phone, amount, remarks, key, command=command, refund_of=refund_of,
-                                       ctx=TerminalApproval()), as_json)
+    out = _run_waiting(server.b2c_payment(phone, amount, remarks, key, command=command, refund_of=refund_of,
+                                          wait=wait, timeout_s=timeout, ctx=TerminalApproval()),
+                       f"B2C · KES {amount:,} → {phone}", wait, timeout, as_json)
     _show_outcome(out, as_json)
 
 
@@ -627,13 +692,16 @@ def pay_b2b(
     account: Annotated[str, typer.Option(help="Account reference at the receiver.")],
     key: Annotated[str, typer.Option(help="Idempotency key, e.g. supplier-inv-778. Required.")],
     command: Annotated[str, typer.Option(help="BusinessPayBill or BusinessBuyGoods.")] = "BusinessPayBill",
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
     as_json: JsonOpt = False,
 ) -> None:
     """Pay another business (B2B)."""
     from . import server
 
-    out = _run_tool(server.b2b_payment(shortcode, amount, account, command=command, idempotency_key=key,
-                                       ctx=TerminalApproval()), as_json)
+    out = _run_waiting(server.b2b_payment(shortcode, amount, account, command=command, idempotency_key=key,
+                                          wait=wait, timeout_s=timeout, ctx=TerminalApproval()),
+                       f"B2B · KES {amount:,} → {shortcode}", wait, timeout, as_json)
     _show_outcome(out, as_json)
 
 
@@ -642,12 +710,16 @@ def pay_reverse(
     transaction_id: Annotated[str, typer.Argument(help="Original M-Pesa receipt, e.g. NLJ7RT61SV.")],
     amount: Annotated[int, typer.Argument(help="Whole shillings.")],
     reason: Annotated[str, typer.Option(help="Why it is being reversed.")],
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
     as_json: JsonOpt = False,
 ) -> None:
     """Reverse a payment received on your shortcode."""
     from . import server
 
-    out = _run_tool(server.reverse_transaction(transaction_id, amount, reason, ctx=TerminalApproval()), as_json)
+    out = _run_waiting(server.reverse_transaction(transaction_id, amount, reason, wait=wait, timeout_s=timeout,
+                                                  ctx=TerminalApproval()),
+                       f"Reversal · {transaction_id}", wait, timeout, as_json)
     _show_outcome(out, as_json)
 
 
@@ -667,12 +739,224 @@ def result(
     _show_outcome(_run_tool(server.get_result(id), as_json), as_json)
 
 
+APPROVALS_CSV = ("id", "created_at", "key", "client", "decision", "summary")
+HISTORY_CSV = ("key", "kind", "status", "created_at", "updated_at", "phone", "amount", "receipt", "result_code", "client")
+
+
+def _csv_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text  # no spreadsheet formulas
+
+
 @app.command(rich_help_panel="Look up")
-def balance(as_json: JsonOpt = False) -> None:
-    """Ask for your shortcode balances (they arrive by callback; read them with `mpesa result`)."""
+def history(
+    status_: Annotated[str | None, typer.Option("--status", help="ACCEPTED, SUCCESS, FAILED or UNKNOWN.")] = None,
+    kind: Annotated[str | None, typer.Option(help="Request kind, e.g. stk, b2c, b2b, reversal.")] = None,
+    since: Annotated[str | None, typer.Option(help="today, 7d or a date (YYYY-MM-DD).")] = None,
+    limit: Annotated[int, typer.Option(help="At most this many rows (1-1000).")] = 100,
+    full: Annotated[bool, typer.Option("--full", help="Show phone numbers in full.")] = False,
+    as_csv: Annotated[bool, typer.Option("--csv", help="CSV on stdout.")] = False,
+    approvals: Annotated[bool, typer.Option("--approvals", help="The payout approval log instead.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Requests sent from this machine, newest first, with their latest result."""
+    import csv
+    from datetime import datetime
+
+    from . import helpers, server
+
+    if as_csv and as_json:
+        _fail("Choose one of --json and --csv.")
+    if approvals:
+        if status_ or kind:
+            _fail("--status and --kind don't apply to --approvals.", as_json)
+        try:
+            entries = server.approvals(since, limit=limit, full=full)
+        except ValueError as exc:
+            _fail(str(exc), as_json)
+        for e in entries:
+            e["created_at"] = datetime.fromtimestamp(e["created_at"], helpers.EAT).isoformat(timespec="seconds")
+        if as_json:
+            _print_json(entries)
+        elif as_csv:
+            out = csv.writer(sys.stdout)
+            out.writerow(APPROVALS_CSV)
+            for e in entries:
+                out.writerow([_csv_cell(e.get(k)) for k in APPROVALS_CSV])
+        elif not entries:
+            console.print("No approval decisions yet. Each payout adds one.")
+        else:
+            table = Table(header_style="bold")
+            for col in ("time (EAT)", "key", "client", "decision", "summary"):
+                table.add_column(col)
+            for e in entries:
+                table.add_row(e["created_at"].replace("T", " "), escape(e["key"]), escape(e["client"] or ""),
+                              e["decision"], escape(e["summary"]))
+            console.print(table)
+        return
+    try:
+        rows = server.history(status_, kind, since, limit=limit, full=full)
+    except ValueError as exc:
+        _fail(str(exc), as_json)
+    for row in rows:
+        for field in ("created_at", "updated_at"):
+            row[field] = datetime.fromtimestamp(row[field], helpers.EAT).isoformat(timespec="seconds")
+    if as_json:
+        _print_json(rows)
+        return
+    if as_csv:
+        out = csv.writer(sys.stdout)
+        out.writerow(HISTORY_CSV)
+        for row in rows:
+            flat = {**row, **{k: (row["result"] or {}).get(k) for k in ("receipt", "result_code")}}
+            out.writerow([_csv_cell(flat.get(k)) for k in HISTORY_CSV])
+        return
+    if not rows:
+        console.print("No requests yet. They appear here after `mpesa pay` or an MCP tool sends one.")
+        return
+    table = Table(header_style="bold")
+    for col in ("created (EAT)", "key", "kind", "status", "amount", "phone", "receipt"):
+        table.add_column(col)
+    for row in rows:
+        res = row["result"] or {}
+        table.add_row(row["created_at"].replace("T", " ")[:19], escape(row["key"]), escape(row["kind"]),
+                      f"[{STATUS_STYLE.get(row['status'], 'white')}]{row['status']}[/]",
+                      "" if row["amount"] is None else str(row["amount"]), escape(row["phone"] or ""),
+                      escape(res.get("receipt") or ""))
+    console.print(table)
+
+
+@app.command(rich_help_panel="Look up")
+def spend(
+    since: Annotated[str | None, typer.Option(help="today, 7d or a date (YYYY-MM-DD).")] = None,
+    until: Annotated[str | None, typer.Option(help="End (exclusive), same formats as --since.")] = None,
+    kind: Annotated[str | None, typer.Option(help="b2c, b2b or tax.")] = None,
+    as_csv: Annotated[bool, typer.Option("--csv", help="Daily totals as CSV on stdout.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Money paid out from this machine (B2C, B2B, tax) per EAT day, and what is left of the budgets."""
+    import csv
+
     from . import server
 
-    _show_outcome(_run_tool(server.account_balance(), as_json), as_json)
+    if as_csv and as_json:
+        _fail("Choose one of --json and --csv.")
+    try:
+        out = server.spend_totals(since, until, kind)
+    except ValueError as exc:
+        _fail(str(exc), as_json)
+    if as_json:
+        _print_json(out)
+        return
+    cols = ("date", "amount", "fee", "count", "unknown_fee_count")
+    if as_csv:
+        w = csv.writer(sys.stdout)
+        w.writerow(cols)
+        for row in out["days"]:
+            w.writerow([row[c] for c in cols])
+        return
+    if not out["days"]:
+        console.print("No payouts yet. B2C, B2B and tax payouts appear here once sent.")
+    else:
+        table = Table(header_style="bold")
+        for col in ("day (EAT)", "paid (KES)", "known fees", "payouts", "fee unknown"):
+            table.add_column(col)
+        for row in out["days"]:
+            table.add_row(*(f"{row[c]:,}" if isinstance(row[c], int) else row[c] for c in cols))
+        console.print(table)
+    for period, b in out["budgets"].items():
+        console.print(f"{period.capitalize()} budget: KES {b['spent']:,} of {b['limit']:,} spent, "
+                      f"KES {b['remaining']:,} left.")
+
+
+RECONCILE_CSV = ("list", "receipt", "pull_amount", "recorded_amount", "time", "check")
+
+
+@app.command(rich_help_panel="Look up")
+def reconcile(
+    since: Annotated[str, typer.Option(help="Start: today, 7d or a date (YYYY-MM-DD), EAT.")],
+    until: Annotated[str | None, typer.Option(help="End (exclusive), same formats. Default: now.")] = None,
+    shortcode: Annotated[str | None, typer.Option(help="Shortcode to pull. Default: DARAJA_SHORTCODE.")] = None,
+    full: Annotated[bool, typer.Option("--full", help="Show phone numbers in full.")] = False,
+    as_csv: Annotated[bool, typer.Option("--csv", help="CSV on stdout.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Match Pull Transactions to recorded C2B and STK payments. Reports only; never changes a record."""
+    import csv
+
+    from . import server
+
+    if as_csv and as_json:
+        _fail("Choose one of --json and --csv.")
+    out = _run_tool(server.reconcile_pull(since, until, shortcode, full=full), as_json)
+    rows = ([("missing", r["receipt"], r["amount"], None, r.get("time"), r["check"]) for r in out["missing"]]
+            + [("unconfirmed", r["receipt"], None, r["amount"], None, r["check"]) for r in out["unconfirmed"]]
+            + [("amount_mismatch", r["receipt"], r["pull_amount"], r["recorded_amount"], None, r["check"])
+               for r in out["amount_mismatch"]])
+    if as_json:
+        _print_json(out)
+        return
+    if as_csv:
+        w = csv.writer(sys.stdout)
+        w.writerow(RECONCILE_CSV)
+        for row in rows:
+            w.writerow([_csv_cell(v) for v in row])
+        return
+    console.print(f"Shortcode {escape(str(out['shortcode']))}, {out['since']} to {out['until']} EAT: "
+                  f"{out['pulled']} in Pull, {out['recorded']} recorded.")
+    if not rows:
+        console.print("No mismatches.")
+    else:
+        table = Table(header_style="bold")
+        for col in ("mismatch", "receipt", "Pull (KES)", "recorded (KES)", "time", "next step"):
+            table.add_column(col)
+        for row in rows:
+            table.add_row(*(escape("" if v is None else str(v)) for v in row))
+        console.print(table)
+    if out["skipped"]:
+        console.print(f"[yellow]{len(out['skipped'])} Pull row(s) skipped[/] (no receipt, a part-shilling "
+                      "amount, or a receipt repeated with a different amount); see --json for their positions.")
+    console.print("[dim]Nothing was changed.[/]")
+
+
+@app.command(rich_help_panel="Look up")
+def balance(wait: WaitOpt = False, timeout: TimeoutOpt = 90, as_json: JsonOpt = False) -> None:
+    """Ask for your shortcode balances (they arrive by callback: use --wait, or read them with `mpesa result`)."""
+    from . import server
+
+    _show_outcome(_run_waiting(server.account_balance(wait=wait, timeout_s=timeout), "Account balance",
+                               wait, timeout, as_json), as_json)
+
+
+RECEIPT = re.compile(r"[A-Z0-9]{10}")
+
+
+def check_target(id: str) -> dict[str, str]:
+    """transaction_status arguments for a local key, an M-Pesa receipt or an OriginatorConversationID."""
+    from . import server
+
+    rec = server.state().get_request(id)
+    ocid = rec and (rec.response.get("_ids") or {}).get("originator_conversation_id")
+    if ocid:
+        return {"original_conversation_id": ocid}
+    if RECEIPT.fullmatch(id):
+        return {"transaction_id": id}
+    return {"original_conversation_id": id}
+
+
+@app.command(rich_help_panel="Look up")
+def check(
+    id: Annotated[str, typer.Argument(help="M-Pesa receipt, OriginatorConversationID or local idempotency key.")],
+    wait: WaitOpt = False,
+    timeout: TimeoutOpt = 90,
+    as_json: JsonOpt = False,
+) -> None:
+    """Ask M-Pesa for a transaction's final state (Transaction Status)."""
+    from . import server
+
+    out = _run_waiting(server.transaction_status(**check_target(id), wait=wait, timeout_s=timeout),
+                       f"Transaction status · {id}", wait, timeout, as_json)
+    _show_outcome(out, as_json)
 
 
 @app.command(rich_help_panel="Look up")
@@ -702,10 +986,11 @@ SKILL_DIRS = {
     "copilot": (Path.home() / ".copilot" / "skills", Path(".agents") / "skills"),
     "gemini": (Path.home() / ".gemini" / "skills", Path(".agents") / "skills"),
     "windsurf": (Path.home() / ".codeium" / "windsurf" / "skills", Path(".windsurf") / "skills"),
+    "antigravity": (Path.home() / ".gemini" / "config" / "skills", Path(".agents") / "skills"),
 }
 DETECT = {"claude": Path.home() / ".claude", "codex": Path.home() / ".codex", "cursor": Path.home() / ".cursor",
           "copilot": Path.home() / ".copilot", "gemini": Path.home() / ".gemini",
-          "windsurf": Path.home() / ".codeium" / "windsurf"}
+          "windsurf": Path.home() / ".codeium" / "windsurf", "antigravity": Path.home() / ".gemini" / "config"}
 
 
 def _download_skills(dest: Path) -> Path:
@@ -735,7 +1020,7 @@ def skills_install(
     source: Annotated[Path | None, typer.Option(help="A local skills/ folder instead of downloading.")] = None,
     as_json: JsonOpt = False,
 ) -> None:
-    """Copy the skills into Claude Code, Codex, Cursor, Copilot, Gemini or Windsurf."""
+    """Copy the skills into Claude Code, Codex, Cursor, Copilot, Gemini, Windsurf or Antigravity."""
     chosen = agent or [name for name, path in DETECT.items() if path.exists()]
     unknown = [a for a in chosen if a not in SKILL_DIRS]
     if unknown:
@@ -764,6 +1049,36 @@ def skills_install(
     console.print("[dim]Restart the agent, then ask it to “take an M-Pesa payment”.[/]")
 
 
+@skills_app.command("export")
+def skills_export(
+    skill: Annotated[str, typer.Argument(help="The skill to export, e.g. daraja-tutor.")],
+    zip_: Annotated[bool, typer.Option("--zip", help="Write <skill>.zip, for upload to the Gemini app or Claude.ai.")] = False,
+    out: Annotated[Path, typer.Option(help="Folder to write into.")] = Path("."),
+    source: Annotated[Path | None, typer.Option(help="A local skills/ folder instead of downloading.")] = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Write one skill's files to a folder or a zip, for chat apps that take uploaded skills."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            src = source or _download_skills(Path(tmp))
+        except RuntimeError as exc:
+            _fail(str(exc), as_json)
+        if not (src / skill / "SKILL.md").exists():
+            names = sorted(p.name for p in src.iterdir() if (p / "SKILL.md").exists())
+            _fail(f"Unknown skill {skill}; choose from {', '.join(names)}", as_json)
+        out.mkdir(parents=True, exist_ok=True)
+        if zip_:
+            # The zip's top-level entry is the skill folder, as the upload dialogs expect.
+            path = Path(shutil.make_archive(str(out / skill), "zip", root_dir=src, base_dir=skill))
+        else:
+            path = out / skill
+            shutil.copytree(src / skill, path, dirs_exist_ok=True)
+    if as_json:
+        _print_json({"skill": skill, "path": str(path)})
+        return
+    console.print(f"[green]✓[/] {skill} → {path}")
+
+
 def upgrade_command(prefix: Path | None = None) -> list[str]:
     prefix = Path(sys.prefix) if prefix is None else prefix
     parts = prefix.parts
@@ -785,7 +1100,41 @@ def upgrade() -> None:
     raise typer.Exit(subprocess.run(cmd).returncode)
 
 
+learn_app = typer.Typer(help="Check your own code against a lesson (daraja-teach-me).", no_args_is_help=True)
+
+
+@learn_app.command("check")
+def learn_check(
+    lesson: Annotated[str, typer.Argument(help="Lesson: C1, K3, P2 or C3.")],
+    url: Annotated[str, typer.Option(help="Your receiver's base URL on http://localhost.")],
+    wait: Annotated[float, typer.Option(help="P2: seconds to watch for a resent payout.")] = 3.0,
+) -> None:
+    """Post simulated callbacks to your receiver and check what it recorded. Exit 0 pass, 1 fail, 2 error."""
+    from . import exercises
+    from .simulator import Simulator
+
+    sim = None
+    if lesson.upper() == "P2":
+        sim = Simulator(port=0).start()
+        console.print(f"Simulator for this check: {sim.url} (point your app's Daraja base URL here)")
+    try:
+        results = exercises.run_check(lesson, url, wait, **({"sim": sim} if sim else {}))
+    except ValueError as exc:
+        err.print(f"[red]✗[/] {escape(str(exc))}")
+        raise typer.Exit(2) from None
+    except exercises.Unreachable:
+        err.print(f"[red]✗[/] Could not reach your receiver at {escape(url)}. Is it running?")
+        raise typer.Exit(2) from None
+    finally:
+        if sim:
+            sim.stop()
+    for r in results:
+        console.print(f"[green]✓[/] {r.name}" if r.passed else f"[red]✗[/] {r.name}\n  [dim]Hint:[/] {escape(r.hint)}")
+    raise typer.Exit(0 if all(r.passed for r in results) else 1)
+
+
 app.add_typer(pay_app, name="pay", rich_help_panel="Payments")
+app.add_typer(learn_app, name="learn", rich_help_panel="Tools")
 app.add_typer(skills_app, name="skills", rich_help_panel="Tools")
 
 

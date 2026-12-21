@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-21
+
+### Added
+
+- **Local M-Pesa simulator (no Safaricom account needed):** `DARAJA_ENV=simulator`, `mpesa mock`, and the Node in-process simulator (`mpesa-daraja/simulator`). Covers OAuth with expiring tokens, STK Push/Query, B2C, B2B, KRA tax, reversal, balance, status, C2B, Pull Transactions, QR, Ratiba and Bill Manager, with localhost callbacks, magic phones, scenario files, `X-Daraja-Sim-Scenario` headers, and `SIMULATED` labels on every result. Guide in [docs/simulator.md](docs/simulator.md).
+- **Atomic idempotency reservation:** `reserve()` claims an idempotency key in a `SENDING` state before any request leaves the process (Python SQLite `BEGIN IMMEDIATE`, Node `Store.reserve`, n8n `StaticDataStore`), so concurrent calls and crashes between send and save never pay twice. Gateway 5xx errors without a Daraja `errorCode` are stored as `UNKNOWN`, never `FAILED`.
+- **Payout budgets and spend reporting:** `DARAJA_DAILY_BUDGET` and `DARAJA_MONTHLY_BUDGET` (checked atomically at reservation in EAT, requiring human approval to go over), `mpesa spend`, `mpesa_spend`, Node `spend()`, and n8n **Get Spend**.
+- **Request history and append-only approval log:** `mpesa history` (`--status`, `--kind`, `--since`, `--json`, `--csv`, masked phones unless `--full`), `mpesa history --approvals`, `mpesa_list_requests`, `mpesa_list_approvals`, and Node `listRequests()` / `listApprovals()`. SQLite triggers enforce that approval-log rows cannot be updated or deleted.
+- **Wait for async results:** `--wait` and `wait=true` on B2C, B2B, reversal, account balance, and the new `mpesa check <receipt|id>` (Transaction Status) command, with automatic Transaction Status fallback for payouts and reversals.
+- **Callback hardening:**
+  - Untrusted payer-controlled fields (`BillRefNumber`, `AccountReference`, payer names, `TransactionDesc`, `Remarks`) are cleaned of control/bidi characters and wrapped in an `untrusted` block in tool output while stored raw.
+  - `DARAJA_CALLBACK_IPS` (Python and Node `callbackIps`): optional IP/CIDR allowlist for incoming callbacks; non-matching sources get 403.
+  - `DARAJA_VERIFY_ABOVE` (Python and Node `verifyAbove`): holds large STK and C2B success callbacks as `ACCEPTED` until STK Query or Transaction Status confirms the receipt and amount; mismatches become `UNKNOWN` and are flagged.
+- **Per-client tokens in HTTP mode:** `DARAJA_MCP_TOKENS` gives each client its own named token scoped `read` (money and write tools hidden) or `pay`. Each payment record stores the client's name, shown in `mpesa history` and `mpesa_list_requests`. `DARAJA_MCP_TOKEN` keeps working as one client named `default`.
+- **MCP resources and prompts:** `mpesa://codes/{code}`, `mpesa://requests/{id}`, `mpesa://requests?status=…`, and prompts `reconcile-today` and `diagnose-payment` (all read-only and available in read-only mode).
+- **Reconciliation with Pull Transactions:** `mpesa reconcile --since --until` (`--json`, `--csv`), read-only `mpesa_reconcile`, and Node `reconcile()`, reporting missing, unconfirmed, and amount-mismatch receipts without modifying stored records.
+- **New skills and checked exercises:**
+  - `daraja-tutor` (chat-only tutor for the Gemini app and Claude.ai) with `mpesa skills export` and Antigravity CLI support in `mpesa init` / `mpesa skills install`.
+  - `daraja-go-live` with dated, sourced facts on account types, documents, production products, B2C approval and first real payment.
+  - `mpesa learn check <lesson>` (C1, K3, P2, C3) runs simulator scenarios against a learner's local receiver with hints naming the broken rule.
+  - `license`, `metadata` (`kit-version`, `daraja-api`), and `allowed-tools` on read-only skills, plus skill-selection evals in CI.
+- **Plain function-calling examples:** framework-free Anthropic Messages, OpenAI Chat Completions, and Node `mpesaTools` snippets in [docs/agent-frameworks.md](docs/agent-frameworks.md).
+- **n8n external idempotency store and AI Agent tool mode:** `n8n-nodes-daraja-mpesa` (`0.2.0`) bundles `mpesa-daraja` with zero runtime dependencies, sets `usableAsTool: true`, runs `@n8n/scan-community-package` in CI, and adds an optional **M-Pesa Idempotency Store (Redis REST)** credential (`SET NX` before send).
+- **Author metadata and citation:** Gichogu Macharia attribution across packages, website links, and `CITATION.cff`.
+
+### Changed
+
+- **Node `mpesa-daraja` (`0.2.0`):** **Breaking** for custom `Store` implementations, which must now implement `reserve()` (and `spent()` / `ledger()` when budgets are configured).
+- **n8n (`0.2.0`):** the M-Pesa Trigger's webhook path is now `callback` instead of `mpesa`, so its Production URL works as a C2B Validation or Confirmation URL. **Breaking:** update any callback URL ending in `/mpesa` that you pasted into M-Pesa Daraja nodes or registered for C2B.
+- **n8n (`0.2.0`):** without an external idempotency store attached, every payout (B2C, B2B, reversal) requires the node's **Approved** field regardless of amount, because n8n saves static data only when an execution ends. With the optional Redis REST idempotency store attached, the credential's **Approval Threshold (KES)** applies. **Breaking:** workflows without an external store need an approval step that sets Approved.
+
+### Documented
+
+- n8n: the static data store's limits (parallel executions, crashes, manual runs, the 500-result cap), now covered by tests.
+
 ## [0.1.6] - 2026-10-29
 
 ### Added
@@ -119,7 +154,8 @@ First public release.
   - Rejected keys get a plain explanation instead of a bare `HTTP 400`.
   - `mpesa_stk_query` keeps Safaricom's reply while a payment is processing, and answers from recorded results (including a callback's receipt) when it has them.
 
-[Unreleased]: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/compare/v0.1.3...v0.1.4

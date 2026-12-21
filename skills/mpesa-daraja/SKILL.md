@@ -1,6 +1,10 @@
 ---
 name: mpesa-daraja
 description: Entry point for Safaricom M-Pesa Daraja API work. Explains the async request/callback model, base URLs and the conventions every API shares, validates request bodies with a script, and routes to the specific daraja-* skill. Use whenever the user mentions M-Pesa, Mpesa, Daraja, Safaricom payments, Lipa na M-Pesa, Paybill, Till/Buy Goods, or Kenyan mobile-money integration.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; C2B v2; B2C v3"
 ---
 
 # M-Pesa Daraja
@@ -35,7 +39,8 @@ Credentials, passkeys and certificates only work in the environment they were is
 | Recurring payments / standing orders | `daraja-ratiba` |
 | SMS e-invoices with reminders and receipts | `daraja-bill-manager` |
 | Webhook receivers | `daraja-callbacks` |
-| Sandbox app, test credentials, tunnels, go-live | `daraja-sandbox-setup` |
+| Sandbox app, test credentials, tunnels | `daraja-sandbox-setup` |
+| Going live: Paybill/Till/Pochi, documents, production products, B2C approval, first real payment | `daraja-go-live` |
 | Secrets, SecurityCredential encryption | `daraja-credentials-security` |
 | Error codes and "nothing happened" debugging | `daraja-troubleshooting` |
 | Payment state machine, ledger tables, confirmations, refunds, reconciliation, go-live review | `daraja-payment-design` |
@@ -50,7 +55,7 @@ Building a whole use case rather than one API call? Start from a recipe:
 | Subscriptions and repeat charges | `daraja-recurring-billing` |
 | An AI agent that sells and takes payment | `daraja-agent-storefront` |
 
-New to Daraja, or want a guided tutorial in the sandbox? Use `daraja-teach-me`.
+New to Daraja, or want a guided tutorial in the sandbox? Use `daraja-teach-me` in a coding agent that can run commands. In a chat app that can't (the Gemini app, Claude.ai), use `daraja-tutor`.
 
 ## Conventions shared by every API
 
@@ -85,7 +90,7 @@ Copy this checklist and tick items off as you go:
 - [ ] 5. Callback receiver: ack fast, store raw, process async, idempotent (daraja-callbacks)
 - [ ] 6. Reconciliation: query anything PENDING too long (daraja-account-ops / stk query)
 - [ ] 7. Test failure paths in sandbox (cancel, timeout, wrong PIN)
-- [ ] 8. `check_integration.py` clean, then the go-live checklist (daraja-payment-design, daraja-sandbox-setup)
+- [ ] 8. `check_integration.py` clean, then go live (daraja-payment-design, daraja-go-live)
 ```
 
 ## MCP tools

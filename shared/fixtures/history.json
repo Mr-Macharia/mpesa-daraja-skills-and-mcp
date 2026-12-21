@@ -1,0 +1,27 @@
+{
+  "_doc": "Request history. Seed each request at created_at (Unix seconds): status SENDING via reserve(), others via save_request(). Each case lists the keys list_requests(filter) returns, newest first; SENDING is reported as UNKNOWN and matched by status UNKNOWN. since is inclusive, until exclusive. invalid_filters must raise. masking: mask_phone(input) == masked.",
+  "requests": [
+    {"key": "a", "kind": "stk", "status": "SUCCESS", "created_at": 1000},
+    {"key": "b", "kind": "b2c", "status": "SENDING", "created_at": 2000},
+    {"key": "c", "kind": "stk", "status": "FAILED", "created_at": 3000},
+    {"key": "d", "kind": "b2c", "status": "ACCEPTED", "created_at": 4000}
+  ],
+  "reported_status": {"a": "SUCCESS", "b": "UNKNOWN", "c": "FAILED", "d": "ACCEPTED"},
+  "cases": [
+    {"name": "all newest first", "filter": {}, "keys": ["d", "c", "b", "a"]},
+    {"name": "unknown includes sending", "filter": {"status": "UNKNOWN"}, "keys": ["b"]},
+    {"name": "status is case-insensitive", "filter": {"status": "success"}, "keys": ["a"]},
+    {"name": "kind", "filter": {"kind": "stk"}, "keys": ["c", "a"]},
+    {"name": "since inclusive until exclusive", "filter": {"since": 2000, "until": 4000}, "keys": ["c", "b"]},
+    {"name": "limit", "filter": {"limit": 2}, "keys": ["d", "c"]},
+    {"name": "no match", "filter": {"kind": "ratiba"}, "keys": []}
+  ],
+  "invalid_filters": [{"status": "PAID"}, {"status": "SENDING"}, {"limit": 0}],
+  "masking": [
+    {"input": "254708374149", "masked": "2547****4149"},
+    {"input": 254708374149, "masked": "2547****4149"},
+    {"input": "0708374149", "masked": "0708****4149"},
+    {"input": "1234", "masked": "****"},
+    {"input": null, "masked": null}
+  ]
+}

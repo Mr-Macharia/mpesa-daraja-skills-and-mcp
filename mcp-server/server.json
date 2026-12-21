@@ -2,18 +2,19 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Mr-Macharia/mpesa-daraja-mcp",
   "title": "M-Pesa Daraja",
-  "description": "Safaricom M-Pesa Daraja tools: STK Push, C2B, B2C, B2B, QR, Ratiba. Sandbox-first, idempotent.",
+  "description": "Lets AI agents call Safaricom's M-Pesa Daraja API: STK Push, C2B, B2C, B2B, QR. Sandbox-first.",
+  "websiteUrl": "https://agent-kit.gichogumacharia.tech/",
   "repository": {
     "url": "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp",
     "source": "github",
     "subfolder": "mcp-server"
   },
-  "version": "0.1.6",
+  "version": "0.1.7",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "mpesa-daraja-mcp",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -33,7 +34,13 @@
         },
         {
           "name": "DARAJA_ENV",
-          "description": "sandbox (default) or production",
+          "description": "sandbox (default), production, or simulator (a local `mpesa mock`)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "DARAJA_SIMULATOR_URL",
+          "description": "Simulator base URL when DARAJA_ENV=simulator (default http://127.0.0.1:8790)",
           "isRequired": false,
           "isSecret": false
         },
@@ -80,6 +87,18 @@
           "isSecret": true
         },
         {
+          "name": "DARAJA_CALLBACK_IPS",
+          "description": "Comma-separated IPs or CIDR ranges allowed to post callbacks; others get 403",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "DARAJA_VERIFY_ABOVE",
+          "description": "Whole KES: STK and C2B success callbacks at or above this stay ACCEPTED until STK Query (and the sent amount) or Transaction Status (same receipt and amount) confirms them",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "DARAJA_TOOLSETS",
           "description": "Comma list: stk,c2b,payouts,ops,qr,ratiba,billmanager",
           "isRequired": false,
@@ -94,6 +113,18 @@
         {
           "name": "DARAJA_APPROVAL_THRESHOLD",
           "description": "Payouts above this many shillings need approval in the chat",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "DARAJA_DAILY_BUDGET",
+          "description": "Most shillings B2C, B2B and tax payouts may spend per EAT day; going over needs approval",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "DARAJA_MONTHLY_BUDGET",
+          "description": "Most shillings B2C, B2B and tax payouts may spend per EAT month; going over needs approval",
           "isRequired": false,
           "isSecret": false
         },
@@ -147,7 +178,13 @@
         },
         {
           "name": "DARAJA_MCP_TOKEN",
-          "description": "Bearer token for HTTP mode (32+ random characters)",
+          "description": "Bearer token for HTTP mode (32+ random characters); one client named default",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "DARAJA_MCP_TOKENS",
+          "description": "Named HTTP-mode tokens instead of DARAJA_MCP_TOKEN: name:scope:token,... with scope read or pay",
           "isRequired": false,
           "isSecret": true
         },

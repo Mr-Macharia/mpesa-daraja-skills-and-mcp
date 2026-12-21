@@ -16,10 +16,18 @@ Agent Skills for building Safaricom M-Pesa Daraja integrations. Each folder hold
 | [`daraja-ratiba`](daraja-ratiba/SKILL.md) | Standing orders / recurring payments | |
 | [`daraja-bill-manager`](daraja-bill-manager/SKILL.md) | E-invoices, reminders, receipts | |
 | [`daraja-callbacks`](daraja-callbacks/SKILL.md) | Webhook receivers for every API | `scripts/parse_callback.py` |
-| [`daraja-sandbox-setup`](daraja-sandbox-setup/SKILL.md) | Sandbox app, test credentials, smoke tests, go-live | |
+| [`daraja-sandbox-setup`](daraja-sandbox-setup/SKILL.md) | Sandbox app, test credentials, smoke tests | |
+| [`daraja-go-live`](daraja-go-live/SKILL.md) | Paybill/Till/Pochi choice, documents, production products, B2C approval, first real payment; dated sources | `sources.md` |
 | [`daraja-credentials-security`](daraja-credentials-security/SKILL.md) | Secret storage, SecurityCredential generation, leak response | `scripts/security_credential.py` |
 | [`daraja-troubleshooting`](daraja-troubleshooting/SKILL.md) | Error and result codes, debug procedure, retry policy | `scripts/explain_code.py`, `reference.md` |
 | [`daraja-teach-me`](daraja-teach-me/SKILL.md) | Sandbox-only tutor: roadmap by category, lessons with check questions, build-your-own-gateway track | `lessons.md`, `gateway-track.md` |
+| [`daraja-tutor`](daraja-tutor/SKILL.md) | Chat-only tutor for the Gemini app and Claude.ai: same lessons, recorded responses, never asks for keys | `lessons.md`, `responses.md` (generated) |
+| [`daraja-payment-design`](daraja-payment-design/SKILL.md) | Payment state machine, double-entry ledger, confirmation handling, refunds vs reversals, reconciliation, audit script | `scripts/check_integration.py` |
+| [`daraja-checkout`](daraja-checkout/SKILL.md) | Use-case recipe: STK Push checkout flow for shops and apps | |
+| [`daraja-payouts`](daraja-payouts/SKILL.md) | Use-case recipe: idempotent B2C/B2B payouts to drivers, suppliers, and customers | |
+| [`daraja-paybill-collections`](daraja-paybill-collections/SKILL.md) | Use-case recipe: Paybill/Till C2B collections, validation, and reconciliation | |
+| [`daraja-recurring-billing`](daraja-recurring-billing/SKILL.md) | Use-case recipe: subscriptions and standing orders with Ratiba | |
+| [`daraja-agent-storefront`](daraja-agent-storefront/SKILL.md) | Use-case recipe: agent-only seller with local sales log | `scripts/sales_log.py` |
 
 ## Install
 
@@ -45,7 +53,7 @@ The structure follows [Anthropic's skill-authoring best practices](https://platf
 | **Consistent terminology and naming** | Inconsistent terms confuse selection and parsing | A `daraja-<product>` naming scheme. Always "CallBackURL/ResultURL", "initiator", "SecurityCredential" |
 | **No time-sensitive facts** | Facts like these go stale | Sandbox values are described as "read from the portal" rather than hardcoded passkeys |
 | **Unambiguous MCP tool names** | Avoids "tool not found" errors when several servers are connected | Every tool carries a service prefix (`mpesa_stk_push`). That is unique across servers and reads the same in every client, where Claude-only `server:tool` syntax would not |
-| **Evaluations first** | Evals are the source of truth for whether a skill helps | [`../evals/skill_evals.json`](../evals/skill_evals.json) holds 10 scenario/rubric pairs; [`../mcp-server/tests/test_skills.py`](../mcp-server/tests/test_skills.py) lints every skill against the spec and tests every script |
+| **Evaluations first** | Evals are the source of truth for whether a skill helps | [`../evals/skill_evals.json`](../evals/skill_evals.json) holds scenario/rubric pairs; [`../evals/selection/`](../evals/selection/) checks the right skill loads for overlapping pairs; [`../mcp-server/tests/test_skills.py`](../mcp-server/tests/test_skills.py) lints every skill against the spec and tests every script |
 
 ## Sources
 

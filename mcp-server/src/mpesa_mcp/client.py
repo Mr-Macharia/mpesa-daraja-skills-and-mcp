@@ -7,6 +7,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -15,6 +16,7 @@ from . import helpers, settings
 BASE_URLS = {
     "sandbox": "https://sandbox.safaricom.co.ke",
     "production": "https://api.safaricom.co.ke",
+    "simulator": "http://127.0.0.1:8790",  # `mpesa mock`; DARAJA_SIMULATOR_URL overrides
 }
 
 # Refresh a minute before expiry so in-flight requests never carry a dead token.
@@ -37,20 +39,27 @@ class DarajaError(Exception):
 class Config:
     env: str
     consumer_key: str
-    consumer_secret: str
+    consumer_secret: str = field(repr=False)
     shortcode: str | None = None
-    passkey: str | None = None
+    passkey: str | None = field(default=None, repr=False)
     initiator_name: str | None = None
-    security_credential: str | None = None
+    security_credential: str | None = field(default=None, repr=False)
     callback_base_url: str | None = None
-    callback_token: str | None = None
+    callback_token: str | None = field(default=None, repr=False)
     allow_live_money_movement: bool = False
     base_url: str = field(init=False)
 
     def __post_init__(self) -> None:
         if self.env not in BASE_URLS:
-            raise ValueError(f"DARAJA_ENV must be 'sandbox' or 'production', got {self.env!r}")
+            raise ValueError(f"DARAJA_ENV must be 'sandbox', 'production' or 'simulator', got {self.env!r}")
         self.base_url = BASE_URLS[self.env]
+        if self.env == "simulator":
+            self.base_url = (os.environ.get("DARAJA_SIMULATOR_URL", "").strip() or self.base_url).rstrip("/")
+            # Loopback only: a remote URL could be live Daraja, skipping the production guard
+            # while every result says SIMULATED.
+            if urlsplit(self.base_url).hostname not in ("127.0.0.1", "localhost", "::1"):
+                raise ValueError(f"DARAJA_SIMULATOR_URL must be a loopback address (127.0.0.1, localhost), "
+                                 f"got {self.base_url!r}")
 
     @classmethod
     def from_env(cls) -> Config:
@@ -58,6 +67,15 @@ class Config:
             value = os.environ.get(name, "").strip()
             return value or None
 
+        env = (get("DARAJA_ENV") or "sandbox").lower()
+        if env == "simulator":  # `mpesa mock` accepts any keys; default to its own shortcode and passkey
+            from .simulator import SANDBOX_PASSKEY
+            sim_defaults = {"DARAJA_CONSUMER_KEY": "simulator", "DARAJA_CONSUMER_SECRET": "simulator",
+                            "DARAJA_SHORTCODE": "174379", "DARAJA_PASSKEY": SANDBOX_PASSKEY,
+                            # the simulator checks these are present, never their value
+                            "DARAJA_INITIATOR_NAME": "testapi", "DARAJA_SECURITY_CREDENTIAL": "simulator"}
+            plain = get
+            get = lambda name: plain(name) or sim_defaults.get(name)  # noqa: E731
         missing = [n for n in ("DARAJA_CONSUMER_KEY", "DARAJA_CONSUMER_SECRET") if not get(n)]
         if missing:
             raise RuntimeError(settings.missing_message(missing))
@@ -69,7 +87,7 @@ class Config:
                 credential = helpers.security_credential(password, fh.read())
 
         return cls(
-            env=(get("DARAJA_ENV") or "sandbox").lower(),
+            env=env,
             consumer_key=get("DARAJA_CONSUMER_KEY") or "",
             consumer_secret=get("DARAJA_CONSUMER_SECRET") or "",
             shortcode=get("DARAJA_SHORTCODE"),
@@ -96,7 +114,8 @@ class Config:
             url = f"{self.callback_base_url}{prefix}{path}"
         else:
             raise RuntimeError("Pass a callback URL or set DARAJA_CALLBACK_BASE_URL")
-        if not url.startswith("https://"):
+        # Only the local simulator may call back over plain HTTP (e.g. http://localhost, no tunnel).
+        if not url.startswith("https://") and not (self.env == "simulator" and url.startswith("http://")):
             raise ValueError(f"Daraja callback URLs must be public HTTPS, got {url!r}")
         return url
 
@@ -138,7 +157,13 @@ class DarajaClient:
 
     async def post(self, path: str, payload: Any, extra_headers: dict[str, str] | None = None) -> Any:
         for attempt in (0, 1):
-            headers = {"Authorization": f"Bearer {await self.token(force=attempt == 1)}"}
+            try:
+                token = await self.token(force=attempt == 1)
+            except Exception as exc:
+                # No token: the payment request was not sent (or Daraja answered it 401, unprocessed).
+                exc.not_sent = True  # type: ignore[attr-defined]
+                raise
+            headers = {"Authorization": f"Bearer {token}"}
             headers.update(extra_headers or {})
             resp = await self._http.post(f"{self.config.base_url}{path}", json=payload, headers=headers)
             if resp.status_code == 401 and attempt == 0:

@@ -1,6 +1,10 @@
 ---
 name: daraja-recurring-billing
 description: End-to-end recipe for subscriptions and recurring charges with M-Pesa Ratiba standing orders, with Bill Manager invoices or STK reminders as fallbacks. Covers customer consent, schedule and amount rules, tracking each collection, failed-charge handling and dunning, and cancelling. Use when someone wants monthly subscriptions, rent, school fees, loan repayments or any repeat payment collected automatically from M-Pesa customers.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; C2B v2; B2C v3"
 ---
 
 # Recipe: recurring billing

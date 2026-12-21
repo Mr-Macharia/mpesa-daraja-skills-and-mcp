@@ -1,13 +1,13 @@
 [project]
 name = "mpesa-daraja-mcp"
-version = "0.1.6"
-description = "M-Pesa Daraja toolkit: MCP server and `mpesa` CLI for STK Push, C2B, B2C, B2B, status, balance, reversal, QR, Ratiba, Bill Manager"
+version = "0.1.7"
+description = "MCP server and `mpesa` CLI that let AI agents call Safaricom's M-Pesa Daraja API safely: STK Push, C2B, B2C, B2B, status, balance, reversal, QR, Ratiba, Bill Manager"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-authors = [{ name = "Mr-Macharia" }]
-keywords = ["mpesa", "m-pesa", "daraja", "safaricom", "mcp", "model-context-protocol", "payments", "kenya"]
+authors = [{ name = "Gichogu Macharia" }]
+keywords = ["mpesa", "m-pesa", "daraja", "safaricom", "lipa-na-mpesa", "stk-push", "mpesa-api", "payments", "kenya", "mcp", "model-context-protocol", "ai-agents", "agent-skills"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
@@ -23,11 +23,11 @@ classifiers = [
 dependencies = ["mcp>=2.3,<3", "httpx>=0.27", "cryptography>=42", "typer>=0.12", "rich>=13", "questionary>=2"]
 
 [project.urls]
-Homepage = "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp"
+Homepage = "https://agent-kit.gichogumacharia.tech/"
 Repository = "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp"
 Issues = "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/issues"
 Changelog = "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/CHANGELOG.md"
-Documentation = "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/blob/main/docs/clients.md"
+Documentation = "https://agent-kit.gichogumacharia.tech/docs"
 
 [project.optional-dependencies]
 langchain = ["langchain-core>=0.3"]

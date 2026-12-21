@@ -11,7 +11,7 @@
 
 <img src=".claude-plugin/icon.png" alt="M-Pesa Daraja Agent Kit logo" width="120">
 
-**M-Pesa Daraja Agent Kit: Agent Skills that teach your agent to use Daraja API, and an MCP server that lets it call Daraja safely.**<br>
+**The M-Pesa Daraja Agent Kit is an open-source toolkit that lets AI agents use Safaricom's M-Pesa Daraja API: Agent Skills that teach your agent the API, and an MCP server that lets it call Daraja safely.**<br>
 Plus the `mpesa` CLI, a Node library with Vercel AI SDK tools, n8n nodes, and adapters for LangChain, OpenAI Agents, Agno, Google ADK and CrewAI.<br>
 Works with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, and any agent that supports [Agent Skills](https://agentskills.io) or [MCP](https://modelcontextprotocol.io).
 
@@ -130,7 +130,7 @@ Your agent installs both halves; you only type your Daraja keys into the setup w
 
 ### Claude Code: one plugin for both
 
-The plugin installs all 22 skills and the MCP server in one step. The server runs through [uv](https://docs.astral.sh/uv/), so install that first, and make sure `uvx` is on the PATH Claude Code sees:
+The plugin installs all 24 skills and the MCP server in one step. The server runs through [uv](https://docs.astral.sh/uv/), so install that first, and make sure `uvx` is on the PATH Claude Code sees:
 
 ```text
 /plugin install mpesa-daraja-skills --marketplace Mr-Macharia/mpesa-daraja-skills-and-mcp
@@ -194,6 +194,31 @@ The agent calls `mpesa_check_credentials`, then `mpesa_stk_push_and_wait`, and a
 
 Everything starts in the **sandbox**. No real money moves until you opt in.
 
+### Try it with no Safaricom account
+
+The local simulator needs no keys and no tunnel. Every result is labelled `SIMULATED`, and no real money moves.
+
+```bash
+uvx mpesa-daraja-mcp mock                               # terminal 1: leave it running
+export DARAJA_ENV=simulator                             # terminal 2
+export DARAJA_CALLBACK_BASE_URL=http://localhost:8787
+uvx mpesa-daraja-mcp pay stk 254712345678 1             # SUCCESS, with a SIMULATED note
+```
+
+For an agent, add `DARAJA_ENV=simulator`, `DARAJA_CALLBACK_LISTEN=127.0.0.1:8787` and `DARAJA_CALLBACK_BASE_URL=http://127.0.0.1:8787` to the MCP server's settings. These phone numbers pick an outcome:
+
+| Phone | Outcome |
+|---|---|
+| `254700001032` | `1032` cancelled by the customer |
+| `254700001037` | `1037` phone unreachable |
+| `254700002001` | `2001` wrong PIN |
+| `254700000001` | `1` insufficient funds |
+| `254700000002` | Paid, callback sent twice |
+| `254700000003` | Paid, no callback (use STK Query) |
+| `254700000004` | Queue timeout (B2C and other async APIs) |
+
+Any other number pays. `mpesa mock --scenarios file.json` takes `{"rules": [{"phone": "2547…", "outcome": "cancelled", "delay": 5}]}`, and tests can send the header `X-Daraja-Sim-Scenario: <outcome>`. Full guide, including Node: [docs/simulator.md](docs/simulator.md).
+
 ## How it works
 
 <img src="docs/diagrams/how-it-works.svg" alt="How it works: the AI agent calls a tool; the MCP server sends the request to Safaricom Daraja once per idempotency key; Daraja sends the callback over public HTTPS to the built-in receiver; the receiver saves it to the result store; the tool reads the result. If no callback arrives, the server falls back to STK Query." width="100%">
@@ -208,9 +233,9 @@ M-Pesa Daraja Agent Kit makes M-Pesa payment handling and integration easier for
 
 ## What's inside
 
-**[22 Agent Skills](skills).** Use-case recipes (checkout, payouts, Paybill collections, recurring billing, an agent that sells), a payment-design skill (ledger, refunds, reconciliation, go-live), a sandbox tutor with a build-your-own-gateway track, every major Daraja API, plus helper skills for callbacks, sandbox setup and go-live, credentials and security, and troubleshooting. Each skill bundles tested scripts that validate requests, build STK passwords, encrypt credentials and parse callbacks, so the agent runs known-good code instead of improvising.
+**[24 Agent Skills](skills).** Use-case recipes (checkout, payouts, Paybill collections, recurring billing, an agent that sells), a payment-design skill (ledger, refunds, reconciliation, go-live), a sandbox tutor (`daraja-teach-me`) and chat-only tutor (`daraja-tutor`), a dedicated go-live skill (`daraja-go-live`), every major Daraja API, plus helper skills for callbacks, sandbox setup, credentials and security, and troubleshooting. Each skill bundles tested scripts that validate requests, build STK passwords, encrypt credentials and parse callbacks, so the agent runs known-good code instead of improvising.
 
-**[The MCP server](mcp-server), [`mpesa-daraja-mcp`](https://pypi.org/project/mpesa-daraja-mcp/).** 24 `mpesa_*` tools. `mpesa_stk_push_and_wait` returns a payment's final outcome in one call, and an optional built-in callback receiver records results for `mpesa_get_result`.
+**[The MCP server](mcp-server), [`mpesa-daraja-mcp`](https://pypi.org/project/mpesa-daraja-mcp/).** 28 `mpesa_*` tools, plus MCP resources and prompts. `mpesa_stk_push_and_wait` returns a payment's final outcome in one call, and an optional built-in callback receiver records results for `mpesa_get_result`.
 
 **[The Node library](node/packages/mpesa-daraja), [`mpesa-daraja`](https://www.npmjs.com/package/mpesa-daraja) on npm.** The same Daraja calls, validation, idempotency and guardrails for Node apps, plus tools for the Vercel AI SDK. It passes the same [shared fixtures](shared/fixtures) as the Python package.
 
@@ -243,7 +268,7 @@ Offline tools also explain result codes, normalise phone numbers, build STK pass
 | Risk | Safeguard |
 |---|---|
 | Moving real money by accident | Sandbox by default. In production, money tools refuse to run until `DARAJA_ALLOW_LIVE_MONEY_MOVEMENT=true`, and they're flagged as destructive so clients ask first |
-| An agent paying out too much, or to the wrong person | Optional: `DARAJA_APPROVAL_THRESHOLD` asks you to approve larger payouts in the chat, `DARAJA_ALLOWED_RECIPIENTS` limits who can be paid, and `DARAJA_READ_ONLY=true` removes money tools entirely |
+| An agent paying out too much, or to the wrong person | Optional: `DARAJA_APPROVAL_THRESHOLD` asks you to approve larger payouts in the chat, `DARAJA_DAILY_BUDGET` / `DARAJA_MONTHLY_BUDGET` cap total payouts (going over asks for approval; `mpesa spend` shows the totals), `DARAJA_ALLOWED_RECIPIENTS` limits who can be paid, and `DARAJA_READ_ONLY=true` removes money tools entirely |
 | Paying twice on a retry | Each money request is stored under an idempotency key. Repeating the key returns the stored outcome; only a definite failure can be re-sent |
 | Reporting "accepted" as "paid" | Only a callback or a status query can produce `SUCCESS` |
 | Malformed requests | Bodies are checked against Daraja's rules before sending, using the same validator as the skills |
@@ -287,6 +312,7 @@ Run <code>uvx mpesa-daraja-mcp status</code>. It lists missing settings and re-t
 | [node/packages/n8n-nodes-daraja-mpesa](node/packages/n8n-nodes-daraja-mpesa) | n8n community nodes and the M-Pesa Trigger |
 | [mcp-server/README.md](mcp-server/README.md) | Every tool and setting, the callback receiver, toolsets |
 | [skills/README.md](skills/README.md) | The skill catalogue, and why each skill is built the way it is |
+| [docs/simulator.md](docs/simulator.md) | The local M-Pesa simulator: no account, magic phones, scenario files |
 | [docs/](docs/README.md) | How Daraja works: transaction types, callbacks, OAuth, credentials, sandbox |
 | [AGENTS.md](AGENTS.md) | Rules for AI agents working on M-Pesa code or on this repo |
 
@@ -298,6 +324,6 @@ Bug reports, Daraja corrections and new skills are welcome. Start with [CONTRIBU
 
 ## License
 
-[MIT](LICENSE) © 2026 Mr-Macharia
+[MIT](LICENSE) © 2026 Gichogu Macharia
 
 <sub>An independent open-source project, not affiliated with or endorsed by Safaricom PLC. M-Pesa and Daraja are trademarks of Safaricom PLC. When you go live, you are responsible for complying with Safaricom's terms and payments regulation.</sub>

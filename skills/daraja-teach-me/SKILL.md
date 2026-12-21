@@ -1,6 +1,11 @@
 ---
 name: daraja-teach-me
 description: An interactive tutor that teaches M-Pesa Daraja step by step in the sandbox. Offers a learning roadmap by category (foundations, collecting money, paying out, callbacks, operations, payment design) plus a build-your-own-gateway track, explains each idea in plain language with diagrams, then has the learner run a real sandbox call and checks their understanding. Refuses production credentials. Use when the user says "teach me", "explain M-Pesa", "I'm new to Daraja", "how does STK Push work", wants a tutorial or course, or wants to learn by building their own payment gateway.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; C2B v2; B2C v3"
+allowed-tools: "Read"
 ---
 
 # Teach me M-Pesa Daraja
@@ -19,7 +24,7 @@ or call `mpesa_setup_status` with the MCP server.
 
 - If `DARAJA_ENV` is `production`, **stop**. Say: "Lessons run in the sandbox only. Set `DARAJA_ENV=sandbox` with sandbox keys, then we'll continue." Do not run any call.
 - If the learner pastes keys that look like production keys, or says they are, refuse to use them and tell them to rotate any secret they pasted into a chat.
-- No keys yet: start with lesson F2 in [lessons.md](lessons.md), which walks through creating a sandbox app.
+- No keys yet: start with lesson F2 in [lessons.md](lessons.md), which walks through creating a sandbox app. Or, to try calls first, use the local simulator: `mpesa mock` plus `DARAJA_ENV=simulator`. Say its results are `SIMULATED`, not sandbox.
 - Never print a consumer secret, passkey or initiator password, even sandbox ones.
 
 Sandbox money is not real, so the learner can make mistakes freely. Say so once.
@@ -72,9 +77,13 @@ Suggested paths:
 - **"I want to understand it properly"**: everything in order, then G.
 - **"Never coded"**: F1, F2, C1 with the `mpesa` CLI only, then K1. Skip the code until they ask.
 
+## Checked exercises
+
+At the end of C1, K3, P2 and C3, offer a check of the learner's own code: `mpesa learn check <lesson> --url http://localhost:<port>`. It posts simulated callbacks to their receiver and reports pass or fail with a hint. Their receiver must follow [the receiver contract](lessons.md#the-receiver-contract-for-mpesa-learn-check). On a failure, teach the rule the hint names, then let them fix it and run the check again.
+
 ## When the learner wants to build for real
 
-Hand over to the recipe or API skill and say which: `daraja-checkout`, `daraja-payouts`, `daraja-paybill-collections`, `daraja-recurring-billing`, `daraja-agent-storefront`, or the per-API skills routed from `mpesa-daraja`. Point them at `daraja-payment-design` before they go live.
+Hand over to the recipe or API skill and say which: `daraja-checkout`, `daraja-payouts`, `daraja-paybill-collections`, `daraja-recurring-billing`, `daraja-agent-storefront`, or the per-API skills routed from `mpesa-daraja`. Point them at `daraja-payment-design` before they go live, and `daraja-go-live` to go live.
 
 ## Related skills
 

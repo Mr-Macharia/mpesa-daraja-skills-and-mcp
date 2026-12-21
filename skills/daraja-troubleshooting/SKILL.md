@@ -1,6 +1,11 @@
 ---
 name: daraja-troubleshooting
 description: Diagnoses Safaricom Daraja and M-Pesa API failures. Decodes errorCodes (400.002.02, 404.001.03, 500.001.1001, 500.003.02...), async ResultCodes (1, 17, 1032, 1037, 2001, 2028, 2040, 8006...), C2B and reversal codes, missing callbacks and sandbox/production mix-ups, with a lookup script and a step-by-step debug procedure. Use when an M-Pesa request fails, returns an unexpected code, or a payment or callback never shows up.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; C2B v2; B2C v3"
+allowed-tools: "Read, Bash(python scripts/explain_code.py:*), Bash(python scripts/validate_request.py:*), Bash(python scripts/check_token.py:*)"
 ---
 
 # Daraja troubleshooting
@@ -51,8 +56,8 @@ Copy this and work through it:
 
 ## Retry policy
 
-- **Safe to retry** with exponential backoff and jitter: token requests, queries, and transient errors (5xx, 429, network).
-- **Never auto-retry** a money-moving request (B2C, B2B, tax, reversal, Ratiba) whose outcome is unknown. Run `transaction_status` first, and retry with the **same** OriginatorConversationID.
+- **Safe to retry** with exponential backoff and jitter: token requests, queries, and transient errors (5xx, 429, network) on those.
+- **Never auto-retry** a money-moving request (B2C, B2B, tax, reversal, Ratiba) whose outcome is unknown. A network error or a 5xx with no Daraja `errorCode` (502, 503, 504 from the gateway) counts as unknown: the request may have been processed. Run `transaction_status` first, and retry with the **same** OriginatorConversationID.
 
 ## MCP
 

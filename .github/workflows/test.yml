@@ -65,6 +65,13 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: n8n community-package scan
+        # Scans the packed tarball outside the workspace, as n8n sees it.
+        run: |
+          out="$RUNNER_TEMP/n8n-scan" && mkdir -p "$out"
+          npm pack -w n8n-nodes-daraja-mpesa --pack-destination "$out"
+          tar xzf "$out"/*.tgz -C "$out"
+          cd "$out/package" && "$GITHUB_WORKSPACE/node/node_modules/.bin/scan-community-package" .
 
   build:
     runs-on: ubuntu-latest

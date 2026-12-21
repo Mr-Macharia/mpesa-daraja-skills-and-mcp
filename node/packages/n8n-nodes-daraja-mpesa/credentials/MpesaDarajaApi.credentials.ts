@@ -29,12 +29,20 @@ export class MpesaDarajaApi implements ICredentialType {
       description: "Whether to refuse every operation that moves money",
     },
     {
-      displayName: "Approval Threshold (KES)", name: "approvalThreshold", type: "number", default: 0,
-      description: "Payouts above this need the node's Approved field set to true. 0 turns the check off.",
-    },
-    {
       displayName: "Allowed Recipients", name: "allowedRecipients", type: "string", default: "",
       description: "Comma-separated phones or shortcodes payouts may go to. Empty allows any.",
+    },
+    {
+      displayName: "Approval Threshold (KES)", name: "approvalThreshold", type: "string", default: "",
+      description: "Used only when an M-Pesa Idempotency Store credential is attached to the node: payouts above this need Approved. Empty, or no store, means every payout needs Approved.",
+    },
+    {
+      displayName: "Daily Budget (KES)", name: "dailyBudget", type: "string", default: "",
+      description: "Whole shillings of B2C, B2B and tax payouts per EAT day. Going over needs Approved. Empty means no limit. Counts payouts saved by earlier executions; parallel executions each hold a copy and can go over (see README Limits).",
+    },
+    {
+      displayName: "Monthly Budget (KES)", name: "monthlyBudget", type: "string", default: "",
+      description: "Whole shillings of B2C, B2B and tax payouts per EAT month. Going over needs Approved. Empty means no limit. Counts payouts saved by earlier executions; parallel executions each hold a copy and can go over (see README Limits).",
     },
   ];
 

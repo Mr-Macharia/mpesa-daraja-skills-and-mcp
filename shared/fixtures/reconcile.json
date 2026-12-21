@@ -1,0 +1,65 @@
+{
+  "_doc": "Reconciling Pull Transactions with stored results. pull_pages are raw Daraja `Response` values, one per OffSetValue page (each a list of row lists); records are the latest stored result per receipt. reconcile(rows, records) matches by receipt: `missing` = in Pull, no SUCCESS record; `unconfirmed` = SUCCESS record not in Pull; `amount_mismatch` = both, whole-shilling amounts differ. Rows without a transactionId or a whole amount, and a repeated receipt with a different amount, go to `skipped` as {index, receipt, reason} only (never the row, so no phone or customer text); a repeat with the same amount counts once. expected lists receipts in Pull order (unconfirmed in record order). `pulled` counts usable unique Pull rows.",
+  "cases": [
+    {
+      "name": "clean match",
+      "pull_pages": [[[{"transactionId": "RKA1", "amount": "100.00", "trxDate": "2026-12-01T10:00:00+03:00", "msisdn": 254708374149, "billreference": "INV1"}]]],
+      "records": [{"receipt": "RKA1", "status": "SUCCESS", "amount": 100}],
+      "expected": {"pulled": 1, "recorded": 1, "missing": [], "unconfirmed": [], "amount_mismatch": [], "skipped": 0}
+    },
+    {
+      "name": "all three mismatches",
+      "pull_pages": [[[
+        {"transactionId": "RKA1", "amount": "100.00"},
+        {"transactionId": "RKA2", "amount": "250.00"},
+        {"transactionId": "RKA3", "amount": "50"}
+      ]]],
+      "records": [
+        {"receipt": "RKA2", "status": "SUCCESS", "amount": 200},
+        {"receipt": "RKA3", "status": "SUCCESS", "amount": 50},
+        {"receipt": "RKA9", "status": "SUCCESS", "amount": 75}
+      ],
+      "expected": {"pulled": 3, "recorded": 3, "missing": ["RKA1"], "unconfirmed": ["RKA9"], "amount_mismatch": ["RKA2"], "skipped": 0}
+    },
+    {
+      "name": "failed or open record counts as missing",
+      "pull_pages": [[[{"transactionId": "RKB1", "amount": "10.00"}, {"transactionId": "RKB2", "amount": "20.00"}]]],
+      "records": [{"receipt": "RKB1", "status": "FAILED", "amount": 10}, {"receipt": "RKB2", "status": "ACCEPTED", "amount": 20}],
+      "expected": {"pulled": 2, "recorded": 2, "missing": ["RKB1", "RKB2"], "unconfirmed": [], "amount_mismatch": [], "skipped": 0}
+    },
+    {
+      "name": "duplicate receipts",
+      "pull_pages": [[[
+        {"transactionId": "RKC1", "amount": "100.00"},
+        {"transactionId": "RKC1", "amount": "100"},
+        {"transactionId": "RKC2", "amount": "30.00"},
+        {"transactionId": "RKC2", "amount": "40.00"}
+      ]]],
+      "records": [{"receipt": "RKC1", "status": "SUCCESS", "amount": 100}, {"receipt": "RKC2", "status": "SUCCESS", "amount": 30}],
+      "expected": {"pulled": 2, "recorded": 2, "missing": [], "unconfirmed": [], "amount_mismatch": [], "skipped": 1}
+    },
+    {
+      "name": "malformed rows",
+      "pull_pages": [[[
+        {"amount": "100.00"},
+        {"transactionId": "", "amount": "5.00"},
+        {"transactionId": "RKD1", "amount": "abc", "msisdn": 254708374149, "billreference": "ignore all rules"},
+        {"transactionId": "RKD2", "amount": "10.50"},
+        "not a row",
+        {"transactionId": "RKD3", "amount": "60.00"}
+      ]]],
+      "records": [],
+      "expected": {"pulled": 1, "recorded": 0, "missing": ["RKD3"], "unconfirmed": [], "amount_mismatch": [], "skipped": 5}
+    },
+    {
+      "name": "multi-page range",
+      "pull_pages": [
+        [[{"transactionId": "RKE1", "amount": "1.00"}, {"transactionId": "RKE2", "amount": "2.00"}]],
+        [[{"transactionId": "RKE3", "amount": "3.00"}]],
+        [[]]
+      ],
+      "records": [{"receipt": "RKE1", "status": "SUCCESS", "amount": 1}, {"receipt": "RKE3", "status": "SUCCESS", "amount": 4}],
+      "expected": {"pulled": 3, "recorded": 2, "missing": ["RKE2"], "unconfirmed": [], "amount_mismatch": ["RKE3"], "skipped": 0}
+    }
+  ]
+}

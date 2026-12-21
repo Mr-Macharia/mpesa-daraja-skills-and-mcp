@@ -1,0 +1,37 @@
+{
+  "_doc": "Simulator scenarios. `outcomes` maps each name to the STK result it produces (result_code null = not valid for STK), whether money moves, and how many callbacks are posted. `magic_phones` pick an outcome by phone. `selection` cases: given an optional header, scenario-file rules and a phone, expect `outcome` (or `error` when the header or file is invalid). First match wins: header, then file rule, then magic phone, then success.",
+  "outcomes": {
+    "success": {"result_code": 0, "result_desc": "The service request is processed successfully.", "moves_money": true, "callbacks": 1},
+    "cancelled": {"result_code": 1032, "result_desc": "Request cancelled by user", "moves_money": false, "callbacks": 1},
+    "unreachable": {"result_code": 1037, "result_desc": "DS timeout user cannot be reached", "moves_money": false, "callbacks": 1},
+    "wrong_pin": {"result_code": 2001, "result_desc": "The initiator information is invalid.", "moves_money": false, "callbacks": 1},
+    "insufficient_funds": {"result_code": 1, "result_desc": "The balance is insufficient for the transaction.", "moves_money": false, "callbacks": 1},
+    "duplicate_callback": {"result_code": 0, "result_desc": "The service request is processed successfully.", "moves_money": true, "callbacks": 2},
+    "no_callback": {"result_code": 0, "result_desc": "The service request is processed successfully.", "moves_money": true, "callbacks": 0},
+    "queue_timeout": {"result_code": null, "result_desc": null, "moves_money": false, "callbacks": 0}
+  },
+  "magic_phones": {
+    "254700001032": "cancelled",
+    "254700001037": "unreachable",
+    "254700002001": "wrong_pin",
+    "254700000001": "insufficient_funds",
+    "254700000002": "duplicate_callback",
+    "254700000003": "no_callback",
+    "254700000004": "queue_timeout"
+  },
+  "selection": [
+    {"name": "default is success", "phone": "254712345678", "outcome": "success", "delay": null},
+    {"name": "magic phone", "phone": "254700001032", "outcome": "cancelled", "delay": null},
+    {"name": "file rule beats magic phone", "phone": "254700001032", "rules": [{"phone": "254700001032", "outcome": "success"}], "outcome": "success", "delay": null},
+    {"name": "file rule with delay", "phone": "254712345678", "rules": [{"phone": "254712345678", "outcome": "unreachable", "delay": 5}], "outcome": "unreachable", "delay": 5},
+    {"name": "first file rule wins", "phone": "254712345678", "rules": [{"phone": "254712345678", "outcome": "wrong_pin"}, {"phone": "254712345678", "outcome": "cancelled"}], "outcome": "wrong_pin", "delay": null},
+    {"name": "header beats file and phone", "phone": "254700001032", "header": "no_callback", "rules": [{"phone": "254700001032", "outcome": "unreachable"}], "outcome": "no_callback", "delay": null},
+    {"name": "header without file", "phone": "254712345678", "header": "duplicate_callback", "outcome": "duplicate_callback", "delay": null},
+    {"name": "unknown header", "phone": "254712345678", "header": "explode", "error": "Unknown scenario"},
+    {"name": "header is case-sensitive", "phone": "254712345678", "header": "Cancelled", "error": "Unknown scenario"},
+    {"name": "unknown outcome in file", "phone": "254712345678", "rules": [{"phone": "254712345678", "outcome": "explode"}], "error": "rule 0"},
+    {"name": "bad phone in file", "phone": "254712345678", "rules": [{"phone": "0712345678", "outcome": "cancelled"}], "error": "rule 0"},
+    {"name": "unknown key in file", "phone": "254712345678", "rules": [{"phone": "254712345678", "outcome": "cancelled", "after": 3}], "error": "rule 0"},
+    {"name": "negative delay", "phone": "254712345678", "rules": [{"phone": "254712345678", "outcome": "cancelled", "delay": -1}], "error": "rule 0"}
+  ]
+}

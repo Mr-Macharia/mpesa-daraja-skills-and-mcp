@@ -1,9 +1,13 @@
 ---
 name: daraja-sandbox-setup
-description: "Sets up a Safaricom Daraja sandbox from scratch: creating the developer account and app with the right products, finding test credentials (shortcodes, passkey, initiator, certificate), writing the .env file, exposing callbacks through a tunnel, smoke testing each API, and running the production go-live checklist. Use when starting a new M-Pesa integration, when a sandbox setup is broken, or when preparing to go live."
+description: "Sets up a Safaricom Daraja sandbox from scratch: creating the developer account and app with the right products, finding test credentials (shortcodes, passkey, initiator, certificate), writing the .env file, exposing callbacks through a tunnel, and smoke testing each API. Use when starting a new M-Pesa integration or when a sandbox setup is broken; for production, use daraja-go-live."
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; C2B v2; B2C v3"
 ---
 
-# Daraja sandbox setup and go-live
+# Daraja sandbox setup
 
 ## 1. Create the app
 
@@ -55,20 +59,9 @@ Copy this checklist:
 
 If a step fails, fix it with `daraja-troubleshooting` and **rerun the same step** before moving on.
 
-## 5. Go-live checklist
+## 5. Going live
 
-```
-- [ ] Business has a real Paybill/Till, KYC complete, and an M-Pesa org-portal admin
-- [ ] Production API operator (initiator) created with the roles each API needs
-- [ ] Daraja portal → Go Live: verify shortcode by OTP, choose products, accept terms
-- [ ] Production Consumer Key/Secret + production passkey (emailed for M-Pesa Express)
-- [ ] SecurityCredential regenerated with the PRODUCTION certificate
-- [ ] Separate secrets per environment, in a secret manager
-- [ ] Callback URLs on your own domain with valid TLS (no tunnels); C2B URLs registered once on the prod shortcode
-- [ ] Products needing extra approval requested by email (e.g. C2B external validation, Ratiba, Bill Manager, Pull)
-- [ ] Live test with small amounts; reconcile against the org-portal statement
-- [ ] Monitoring: PENDING age, ResultCode distribution, utility balance alerts
-```
+When the sandbox works end to end, use `daraja-go-live` for the account, documents, production products, B2C approval, production credentials and the first real payment.
 
 ## MCP
 

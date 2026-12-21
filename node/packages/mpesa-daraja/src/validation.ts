@@ -70,7 +70,7 @@ const str = (v: unknown) => (v === undefined || v === null ? "" : String(v));
 
 function strictBase64Decode(s: string): string {
   if (s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw new Error("not base64");
-  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(s, "base64"));
+  return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)));
 }
 
 /** Problems with a request body, or [] when Daraja should accept its shape. */

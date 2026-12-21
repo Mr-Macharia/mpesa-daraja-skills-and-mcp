@@ -1,7 +1,9 @@
 {
   "name": "mpesa-daraja",
-  "version": "0.1.0",
-  "description": "Safaricom M-Pesa Daraja client for Node: STK Push, B2C, B2B, status, reversal and callbacks, with validation, idempotency and payout guardrails. Includes Vercel AI SDK tools.",
+  "version": "0.2.0",
+  "description": "Node.js client for Safaricom's M-Pesa Daraja API, built for apps and AI agents: STK Push, B2C, B2B, status, reversal and callbacks, with validation, idempotency and payout guardrails. Includes Vercel AI SDK tools.",
+  "author": "Gichogu Macharia (https://github.com/Mr-Macharia)",
+  "homepage": "https://agent-kit.gichogumacharia.tech/",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,6 +13,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./simulator": {
+      "types": "./dist/simulator.d.ts",
+      "default": "./dist/simulator.js"
     },
     "./ai": {
       "types": "./dist/ai.d.ts",
@@ -32,11 +38,16 @@
     "m-pesa",
     "daraja",
     "safaricom",
+    "lipa-na-mpesa",
     "stk-push",
+    "mpesa-api",
     "payments",
     "kenya",
+    "mcp",
     "ai-sdk",
-    "agents"
+    "agents",
+    "ai-agents",
+    "agent-skills"
   ],
   "repository": {
     "type": "git",

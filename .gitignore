@@ -5,3 +5,7 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 !.env.example
+
+# Private ideas backlogs (agent kit and website), kept out of the repo
+docs/ideas/
+evals/selection/results/

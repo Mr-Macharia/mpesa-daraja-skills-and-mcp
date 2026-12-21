@@ -1,11 +1,15 @@
 ---
 name: daraja-account-ops
 description: Uses Safaricom Daraja's Transaction Status, Transaction Reversal and Account Balance APIs, whose results arrive asynchronously on a ResultURL, and builds reconciliation jobs on top of them. Use when resolving unknown or timed-out M-Pesa transactions, reversing a mistaken C2B payment, checking shortcode balances, or designing nightly reconciliation.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1"
 ---
 
 # Transaction Status, Reversal and Account Balance
 
-All three APIs use the initiator and `SecurityCredential` (see `daraja-credentials-security`). Each answers with a sync acknowledgment, then posts a `Result` to `ResultURL` (or to `QueueTimeOutURL` on a timeout). Parse it with `python scripts/parse_callback.py`.
+All three APIs use the initiator and `SecurityCredential` (see `daraja-credentials-security`). Each answers with a sync acknowledgment, then posts a `Result` to `ResultURL` (or to `QueueTimeOutURL` on a timeout). Parse it with `python scripts/parse_callback.py`. With the MCP server, `wait=True` on `mpesa_transaction_status`, `mpesa_account_balance` and `mpesa_reverse_transaction` (or `mpesa check|balance|pay reverse --wait`) waits for that Result; no answer in time is `UNKNOWN`.
 
 ## Transaction Status
 
@@ -61,7 +65,7 @@ every 5 min:
   for txn in PENDING older than 3 min:
       STK            → stk query (sync answer)
       B2C/B2B/tax    → transaction_status(original_conversation_id)   (async answer)
-      C2B gaps       → pull transactions for the window (daraja-c2b)
+      C2B gaps       → mpesa reconcile --since <window> (read-only; daraja-c2b)
   after max attempts → status UNKNOWN + alert a human; never auto-repay
 nightly:
   sum(PAID) per shortcode vs M-Pesa org-portal statement; diff → investigation queue

@@ -1,6 +1,10 @@
 ---
 name: daraja-c2b
 description: Implements Safaricom Daraja C2B (Customer-to-Business) for Paybill and Till numbers. Covers registering Validation and Confirmation URLs, accepting or rejecting payments with C2B00011-C2B00016 codes, recording confirmations idempotently, simulating in sandbox, and recovering missed payments with the Pull Transactions API. Use when customers pay from the M-Pesa menu or app and the system must record or validate those payments.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; C2B v2"
 ---
 
 # C2B: Customer to Business
@@ -86,7 +90,8 @@ Callbacks get lost. The Pull API lets you fetch transactions for a time window. 
 - Page through results by increasing `OffSetValue`.
 - Errors: `400.001` invalid shortcode, `401.001` bad token, `500` no transactions in the window.
 - Run Pull on a schedule and upsert by `TransID`. Daraja's 5-attempt retries plus Pull give near-complete coverage.
+- To compare without changing anything, `mpesa reconcile --since today` pages Pull for the window and matches receipts to stored callbacks. It lists three mismatches: in Pull but not recorded, recorded `SUCCESS` but not in Pull, and different amounts. Add `--json` or `--csv` for scripts. Check each one with `mpesa check <receipt>` before you change any record.
 
 ## MCP
 
-`mpesa_c2b_register_urls`, `mpesa_c2b_simulate` (sandbox only), `mpesa_pull_transactions`, and `mpesa_parse_callback` (for confirmation payloads).
+`mpesa_c2b_register_urls`, `mpesa_c2b_simulate` (sandbox only), `mpesa_pull_transactions`, `mpesa_reconcile` (read-only), and `mpesa_parse_callback` (for confirmation payloads).

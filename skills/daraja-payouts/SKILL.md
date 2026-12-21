@@ -1,6 +1,10 @@
 ---
 name: daraja-payouts
 description: End-to-end recipe for paying people from a business with M-Pesa B2C, such as payroll, commissions, supplier-to-wallet payments, winnings and refunds. Covers a payout batch table, idempotency keys, approvals, recipient allowlists, handling queue timeouts without double-paying, result callbacks, and float checks. Use when someone wants to send money to many phones, run salaries or disbursements, or build a refund flow.
+license: MIT
+metadata:
+  kit-version: "0.1.7"
+  daraja-api: "v1; C2B v2; B2C v3"
 ---
 
 # Recipe: payroll and payouts
@@ -37,6 +41,7 @@ Ask at most three questions (who approves, the per-payout limit, the CommandID),
    - the total is within the current balance (`daraja-account-ops`, Account Balance)
 3. **Approve.** A person approves the batch, and the total is shown. With the MCP server, set:
    - `DARAJA_APPROVAL_THRESHOLD` for per-payout prompts
+   - `DARAJA_DAILY_BUDGET` / `DARAJA_MONTHLY_BUDGET` to cap the total; `mpesa spend` shows what was paid
    - `DARAJA_ALLOWED_RECIPIENTS` when the recipients are fixed, e.g. payroll
 4. **Send** each line with B2C (`daraja-b2c`).
    - Generate and store the `OriginatorConversationID` before the call, and pace requests (a few per second).

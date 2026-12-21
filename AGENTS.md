@@ -37,4 +37,4 @@ cd node && npm install && npm run build && npm test   # Node 22.6+
 
 - Don't edit files under `skills/*/scripts/` directly: they're generated, and each starts with a `GENERATED` header naming its source.
 - Skill frontmatter must be valid YAML. Quote a `description` that contains `: `.
-- When you change the package version, update `mcp-server/pyproject.toml` and `mcp-server/server.json` together. A test enforces that they match.
+- When you change the package version, update `mcp-server/pyproject.toml`, `mcp-server/server.json` and `metadata.kit-version` in every `SKILL.md` together. Tests enforce that they match.

@@ -25,6 +25,8 @@ How the Safaricom Daraja API works: the transaction types, the request-and-callb
 6. [Secure credential storage](06-secure-credential-storage.md)
 7. [Sandbox setup and app creation](07-sandbox-setup.md)
 
+No account yet? [The local simulator](simulator.md) runs every API with no keys.
+
 ## Key terms
 
 | Term | Where |

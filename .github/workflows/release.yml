@@ -64,6 +64,10 @@ jobs:
               npm publish "./$dir" --provenance --access public
             fi
           done
+      - name: n8n scan of the published package (provenance and attested source)
+        run: |
+          version=$(node -p "require('./packages/n8n-nodes-daraja-mpesa/package.json').version")
+          node_modules/.bin/scan-community-package "n8n-nodes-daraja-mpesa@$version"
 
   mcp-registry:
     needs: pypi

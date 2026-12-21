@@ -1,0 +1,28 @@
+name: skill-evals
+
+# Selection evals: does the agent load the right skill for overlapping pairs?
+# Real model runs, so they cost money: main and manual runs only, skipped without the secret.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selection:
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - if: env.ANTHROPIC_API_KEY == ''
+        run: echo "ANTHROPIC_API_KEY not set; skipping selection evals."
+      - if: env.ANTHROPIC_API_KEY != ''
+        uses: actions/checkout@v7
+      - if: env.ANTHROPIC_API_KEY != ''
+        run: npm install -g @anthropic-ai/claude-code
+      - if: env.ANTHROPIC_API_KEY != ''
+        run: >
+          claude plugin eval . --eval-dir evals/selection --runs 1 --ablation none
+          --threshold 1 --max-cost-usd 5 --no-publish --trust-plugin
