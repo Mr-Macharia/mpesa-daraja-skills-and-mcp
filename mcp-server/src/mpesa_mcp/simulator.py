@@ -280,7 +280,7 @@ class World:
         receipt: str | None = None
         if code == 0:
             code, desc, receipt, params = getattr(self, "_do_" + job["api"])(body, job["ocid"])
-        res.update(ResultCode=code, ResultDesc=desc, TransactionID=receipt or self.new_receipt())
+        res.update(ResultCode=code, ResultDesc=desc, TransactionID=receipt or (self.new_receipt() if code == 0 else ""))
         if params:
             res["ResultParameters"] = {"ResultParameter": [{"Key": k, "Value": v} for k, v in params]}
         return body["ResultURL"], {"Result": res}

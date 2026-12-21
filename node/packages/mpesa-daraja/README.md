@@ -59,13 +59,15 @@ app.post("/hooks/mpesa/:kind/:type", async (req, res) => {
 
 await daraja.getResult("order-1042"); // SUCCESS with the receipt, once the callback arrives
 await daraja.listRequests({ status: "FAILED", since: Date.now() / 1000 - 86400 }); // newest first, phones masked
+await daraja.listApprovals({ since: Date.now() / 1000 - 86400 }); // append-only payout guard log
+await daraja.reconcile({ since: Date.now() / 1000 - 86400 }); // read-only Pull Transactions reconciliation
 ```
 
 To accept callbacks only from Safaricom's addresses, set `callbackIps` (or `DARAJA_CALLBACK_IPS`) to IPs or CIDR ranges and pass the caller's address: `handleCallback(req.body, { sourceIp: req.socket.remoteAddress, forwardedFor: req.headers["x-forwarded-for"] })`. Other sources throw `CallbackSourceError` (`statusCode` 403) and nothing is stored. `forwardedFor` counts only when `sourceIp` is loopback or private (your proxy), and only its last entry. The simulator ignores the setting.
 
 To stop a forged or altered callback marking a large STK payment paid, set `verifyAbove` (or `DARAJA_VERIFY_ABOVE`, whole KES). A successful STK callback at or above it returns status `ACCEPTED` until STK Query confirms it and its amount equals the amount sent; `getResult`, `stkQuery` and `stkPushAndWait` run that query. A mismatch becomes `UNKNOWN` with a `verification` block saying why. Reply to Daraja with `ack` either way. A successful C2B callback at or above it is also held `ACCEPTED`: `getResult(receipt)` sends a Transaction Status query, and once you feed its answer to `handleCallback`, the next `getResult` returns `SUCCESS` only if the receipt is `Completed` with the same receipt and amount; otherwise `UNKNOWN`.
 
-`listRequests` is optional on the `Store` interface, so existing custom stores keep working; add it to yours to use history.
+`listRequests`, `addApproval`, `listApprovals`, and `receipts` are optional on the `Store` interface, so existing custom stores keep working; add them to yours to use history, the approval log, or reconciliation.
 
 Put a secret token in the callback path. Daraja doesn't sign its callbacks.
 

@@ -249,10 +249,14 @@ function outcome(key: string | undefined, kind: string, status: Reported, ids: R
   duplicate = false, parsed?: Parsed): Outcome {
   const ref = key ?? Object.values(ids)[0] ?? "";
   const code = parsed?.result_code;
+  const ver = parsed?.verification as Record<string, any> | undefined;
+  const baseMsg = status === "UNKNOWN" && ver?.status === "mismatch"
+    ? `Not trusted (${ver.reason}): callback verification failed. Do not resend or deliver; ` +
+      "check the receipt in the M-Pesa portal or with transactionStatus."
+    : message(status, kind, ref);
   const out: Outcome = {
     status,
-    message: (duplicate ? `Duplicate suppressed: this idempotency key was already sent (${status}). ` : "") +
-      message(status, kind, ref),
+    message: (duplicate ? `Duplicate suppressed: this idempotency key was already sent (${status}). ` : "") + baseMsg,
     duplicate,
     ids,
     raw: raw && typeof raw === "object" ? (raw as Record<string, any>) : { response: raw },
@@ -441,7 +445,7 @@ export class Daraja {
    * before the request leaves, so racing calls and a crash between send and save never send twice.
    */
   private async sendOnce(kind: string, key: string, send: () => Promise<any>, extraIds: Record<string, string> = {},
-    ledger: { amount?: number; recipient?: string | null; overBudgetOk?: boolean } = {}): Promise<Outcome> {
+    ledger: { amount?: number; recipient?: string | null; overBudgetOk?: boolean | readonly ("daily" | "monthly")[] } = {}): Promise<Outcome> {
     let previous: RequestRecord | undefined;
     try {
       previous = await this.store.reserve(key, kind, { ...ledger, budgets: budgets(this.guardrails) });
@@ -506,8 +510,20 @@ export class Daraja {
       status = "UNKNOWN"; // outcome not known: query before retrying
       parsed.note = "Queue timeout: outcome unknown - run transactionStatus before any retry.";
     } else if (status === "SUCCESS" && parsed.kind === "stk" && this.verifyAbove !== undefined) {
+      // A replayed STK callback must not overwrite a confirmed or flagged verification row.
+      const cid = parsed.checkout_request_id ? String(parsed.checkout_request_id) : "";
+      const existing = cid ? await this.store.latestResult([cid]) : undefined;
+      const verStatus = (existing?.parsed.verification as Record<string, any> | undefined)?.status;
+      if (existing && (verStatus === "confirmed" || verStatus === "mismatch")) {
+        return { status: existing.status, parsed: existing.parsed, ack: { ResultCode: 0, ResultDesc: "Accepted" } };
+      }
       status = await this.verifyStk(parsed, this.verifyAbove);
     } else if (status === "SUCCESS" && parsed.kind === "c2b" && this.verifyAbove !== undefined) {
+      // A replayed C2B callback must not reopen a held, confirmed, or flagged verification row.
+      const existing = parsed.transaction_id ? await this.store.latestResult([c2bAlias(parsed.transaction_id)]) : undefined;
+      if (existing) {
+        return { status: existing.status, parsed: existing.parsed, ack: { ResultCode: 0, ResultDesc: "Accepted" } };
+      }
       // The raw TransAmount: the parser turns a missing amount into 0, which would skip the check.
       const verdict = c2bVerdict(this.verifyAbove, payload.TransAmount, parsed.transaction_id);
       if (verdict.reason !== "not_required") {
@@ -563,7 +579,7 @@ export class Daraja {
       }
       return out;
     }
-    return { status: "UNKNOWN", duplicate: false, ids: { id },
+    return { ...this.label(), status: "UNKNOWN", duplicate: false, ids: { id },
       message: "No request or callback with this ID in this store. If it was sent elsewhere, use stkQuery or transactionStatus." };
   }
 

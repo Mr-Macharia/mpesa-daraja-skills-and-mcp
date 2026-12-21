@@ -3,7 +3,7 @@ name: mpesa-daraja
 description: Entry point for Safaricom M-Pesa Daraja API work. Explains the async request/callback model, base URLs and the conventions every API shares, validates request bodies with a script, and routes to the specific daraja-* skill. Use whenever the user mentions M-Pesa, Mpesa, Daraja, Safaricom payments, Lipa na M-Pesa, Paybill, Till/Buy Goods, or Kenyan mobile-money integration.
 license: MIT
 metadata:
-  kit-version: "0.1.6"
+  kit-version: "0.1.7"
   daraja-api: "v1; C2B v2; B2C v3"
 ---
 

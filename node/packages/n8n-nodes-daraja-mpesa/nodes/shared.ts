@@ -60,7 +60,7 @@ export class StaticDataStore implements Store {
     const now = Date.now() / 1000;
     checkBudgets(Object.values(this.d.requests), kind, opts, now);
     for (const id of prev?.ids ?? []) if (this.d.index[id] === key) delete this.d.index[id];
-    this.d.requests[key] = { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: [],
+    this.d.requests[key] = { key, kind, status: "SENDING", response: {}, ids: [],
       amount: opts.amount ?? null, recipient: opts.recipient ?? null, attempts: (prev?.attempts ?? 0) + 1, createdAt: now };
     return undefined;
   }
@@ -109,7 +109,6 @@ export class StaticDataStore implements Store {
   }
 }
 
-/** external: an idempotency store is attached, so a crash or parallel run cannot pay twice and the threshold applies. */
 /** Claims key in the Redis REST store with SET NX. Errors name the store, never the token. */
 export function redisClaim(http: (o: IHttpRequestOptions) => Promise<any>, redis: IDataObject, prefix: string) {
   const url = typeof redis.url === "string" ? redis.url.trim() : "";
@@ -129,6 +128,7 @@ export function redisClaim(http: (o: IHttpRequestOptions) => Promise<any>, redis
   };
 }
 
+/** external: an idempotency store is attached, so a crash or parallel run cannot pay twice and the threshold applies. */
 export async function client(creds: IDataObject, store: Store, approved = false, external = false): Promise<Daraja> {
   const { Daraja } = await lib();
   const text = (k: string) => (typeof creds[k] === "string" && (creds[k] as string).trim()) || undefined;

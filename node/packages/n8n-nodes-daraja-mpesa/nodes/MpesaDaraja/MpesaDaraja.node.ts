@@ -151,7 +151,9 @@ export class MpesaDaraja implements INodeType {
             ? " Payouts above the Approval Threshold need a human approval step that sets Approved (see the README)."
             : " Every payout needs a human approval step that sets Approved (see the README).";
         }
-        if (MONEY.includes(op)) message += " Check the result before retrying, and retry only with the same idempotency key.";
+        if (MONEY.includes(op) && !message.includes("Nothing was sent.")) {
+          message += " Check the result before retrying, and retry only with the same idempotency key.";
+        }
         if (this.continueOnFail()) {
           out.push({ json: { error: message }, pairedItem: { item: i } });
           continue;

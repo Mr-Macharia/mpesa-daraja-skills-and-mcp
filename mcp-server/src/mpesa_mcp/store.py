@@ -163,27 +163,29 @@ class Store:
             return self._spent(time.time() if now is None else now)
 
     def reserve(self, key: str, kind: str, amount: int | None = None, recipient: str | None = None,
-                budgets: dict[str, int] | None = None, over_budget_ok: bool = False,
+                budgets: dict[str, int] | None = None, over_budget_ok: bool | set[str] | frozenset[str] = False,
                 client: str | None = None) -> RequestRecord | None:
         """Claim key for one send. None means the caller may send; otherwise the existing record.
 
         Atomic across threads (the lock) and processes sharing the file (BEGIN IMMEDIATE).
         A new key is inserted as SENDING; a FAILED key is re-armed to SENDING and its earlier
-        attempt's IDs are unlinked, so that attempt's results and late callbacks never settle the new one.
+        attempt's IDs and response are cleared, so that attempt's results and late callbacks never
+        settle or leak into the new one.
 
         With budgets ({"daily"/"monthly": KES}) and a budgeted kind, a send that would take the
         current EAT day's or month's spend over a limit raises BudgetExceeded in the same
-        transaction, unless over_budget_ok (a human approved it). Duplicates are never checked.
+        transaction, unless that period is covered by over_budget_ok (True or a set of approved
+        periods). Duplicates are never checked.
         client (the remote server's client name) is stored on a new or re-armed key, never a duplicate.
         """
         now = time.time()
         with self._lock, self._tx():
             row = self._db.execute("SELECT status FROM requests WHERE key = ?", (key,)).fetchone()
-            if (row is None or row[0] == FAILED) and budgets and amount is not None \
-                    and kind in BUDGET_KINDS and not over_budget_ok:
+            if (row is None or row[0] == FAILED) and budgets and amount is not None and kind in BUDGET_KINDS:
+                approved = set(budgets) if over_budget_ok is True else set(over_budget_ok or ())
                 spent = self._spent(now)
                 for period, limit in budgets.items():
-                    if spent[period] + amount > limit:
+                    if period not in approved and spent[period] + amount > limit:
                         raise BudgetExceeded(period, limit, spent[period], amount)
             if row is None:
                 self._db.execute(
@@ -194,7 +196,7 @@ class Store:
                 self._db.execute(
                     # created_at moves to now: the new attempt spends today's and this month's budget.
                     "UPDATE requests SET status = ?, kind = ?, amount = ?, recipient = ?, client = ?, "
-                    "attempts = attempts + 1, created_at = ?, updated_at = ? WHERE key = ?",
+                    "response = '{}', attempts = attempts + 1, created_at = ?, updated_at = ? WHERE key = ?",
                     (SENDING, kind, amount, recipient, client, now, now, key))
                 self._db.execute("DELETE FROM request_ids WHERE key = ?", (key,))
         if row is None or row[0] == FAILED:

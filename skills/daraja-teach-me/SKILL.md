@@ -3,7 +3,7 @@ name: daraja-teach-me
 description: An interactive tutor that teaches M-Pesa Daraja step by step in the sandbox. Offers a learning roadmap by category (foundations, collecting money, paying out, callbacks, operations, payment design) plus a build-your-own-gateway track, explains each idea in plain language with diagrams, then has the learner run a real sandbox call and checks their understanding. Refuses production credentials. Use when the user says "teach me", "explain M-Pesa", "I'm new to Daraja", "how does STK Push work", wants a tutorial or course, or wants to learn by building their own payment gateway.
 license: MIT
 metadata:
-  kit-version: "0.1.6"
+  kit-version: "0.1.7"
   daraja-api: "v1; C2B v2; B2C v3"
 allowed-tools: "Read"
 ---

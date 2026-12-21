@@ -746,3 +746,66 @@ test("verifyAbove C2B: a callback with no TransAmount is not trusted", async () 
     assert.equal(parsed.verification.reason, "amount_mismatch");
   }
 });
+
+test("re-arming a FAILED key clears superseded response _ids (F-42)", async () => {
+  const d = client(fake({}));
+  await d.store.saveRequest({ key: "k-rearm", kind: "b2c", status: "FAILED", response: { _ids: { originator_conversation_id: "OCID-A" } }, ids: ["OCID-A"] });
+  assert.equal(await d.store.reserve("k-rearm", "b2c", { amount: 100 }), undefined);
+  const rec = await d.store.getRequest("k-rearm");
+  assert.deepEqual(rec?.ids, []);
+  assert.deepEqual(rec?.response, {});
+  const out = await d.getResult("k-rearm", false);
+  assert.equal(out.status, "UNKNOWN");
+  assert.deepEqual(out.ids, {});
+});
+
+test("overBudgetOk periods still enforce unapproved periods atomically (F-64)", async () => {
+  const d = client(fake({}));
+  await d.store.reserve("p1", "b2c", { amount: 800 });
+  await d.store.reserve("p2", "b2c", { amount: 150 });
+  await assert.rejects(
+    d.store.reserve("p3", "b2c", { amount: 250, budgets: { daily: 1000, monthly: 1100 }, overBudgetOk: ["daily"] }),
+    /monthly/i,
+  );
+});
+
+test("verifyAbove mismatch message names reason and C2B replay keeps confirmed state (F-97, F-107)", async () => {
+  const d = client(fake({}), { verifyAbove: 1000 });
+  await d.store.reserve("stk-m", "stk", { amount: 1000 });
+  await d.store.saveRequest({ key: "stk-m", kind: "stk", status: "ACCEPTED", response: { _ids: { checkout_request_id: "ws_m" } }, ids: ["ws_m"] });
+  await d.handleCallback({ Body: { stkCallback: { CheckoutRequestID: "ws_m", ResultCode: 0, ResultDesc: "OK",
+    CallbackMetadata: { Item: [{ Name: "Amount", Value: 1500 }, { Name: "MpesaReceiptNumber", Value: "R1" }] } } } });
+  const out = await d.getResult("stk-m", false);
+  assert.equal(out.status, "UNKNOWN");
+  assert.match(out.message, /amount_mismatch/);
+  assert.doesNotMatch(out.message, /timeout/i);
+
+  await d.handleCallback(c2bCb());
+  await d.store.addResult(["RCP1", "c2b:RCP1"], "SUCCESS", {
+    kind: "c2b", success: true, transaction_id: "RCP1", amount: 1500,
+    verification: { status: "confirmed", reason: "confirmed", query_ids: ["Q1"] },
+  });
+  await d.handleCallback(c2bCb());
+  const latest = await d.store.latestResult(["c2b:RCP1"]);
+  assert.equal(latest?.status, "SUCCESS");
+  assert.equal(latest?.parsed.verification.status, "confirmed");
+});
+
+for (const [settled, firstAmount, status] of [["confirmed", 1500, "SUCCESS"], ["mismatch", 9000, "UNKNOWN"]] as const) {
+  test(`verifyAbove: a replayed STK callback keeps a ${settled} result`, async () => {
+    const d = client(fake({}), { verifyAbove: 1000 });
+    await d.store.reserve("stk-r", "stk", { amount: 1500 });
+    await d.store.saveRequest({ key: "stk-r", kind: "stk", status: "ACCEPTED", response: { _ids: { checkout_request_id: "ws_r" } }, ids: ["ws_r"] });
+    const cb = (amount: number) => ({ Body: { stkCallback: { CheckoutRequestID: "ws_r", ResultCode: 0, ResultDesc: "OK",
+      CallbackMetadata: { Item: [{ Name: "Amount", Value: amount }, { Name: "MpesaReceiptNumber", Value: "R1" }] } } } });
+    const { parsed } = await d.handleCallback(cb(firstAmount));
+    if (settled === "confirmed") { // what STK Query stores once it agrees
+      await d.store.addResult(["ws_r"], "SUCCESS", { ...parsed, verification: { ...(parsed.verification as object), status: "confirmed" } });
+    }
+    await d.handleCallback(cb(1500));
+    const latest = await d.store.latestResult(["ws_r"]);
+    assert.equal(latest?.status, status);
+    assert.equal((latest?.parsed.verification as any).status, settled);
+    assert.equal((await d.store.getRequest("stk-r"))?.status, status);
+  });
+}

@@ -90,12 +90,14 @@ export function spentIn(records: Iterable<RequestRecord>, now: number): Record<P
 /** Throw BudgetExceededError if amount would take any budget over. Helper for Store implementations. */
 export function checkBudgets(records: Iterable<RequestRecord>, kind: string, opts: ReserveOptions, now: number): void {
   const { amount, budgets, overBudgetOk } = opts;
-  if (!budgets || amount == null || overBudgetOk || !BUDGET_KINDS.includes(kind)) return;
+  if (!budgets || amount == null || !BUDGET_KINDS.includes(kind)) return;
   if (!Number.isInteger(amount)) throw new GuardrailError(`Budgeted amount must be whole shillings, got ${JSON.stringify(amount)}`);
+  const approved = overBudgetOk === true ? new Set<Period>(["daily", "monthly"])
+    : new Set<Period>(Array.isArray(overBudgetOk) ? overBudgetOk : []);
   const spent = spentIn(records, now);
   for (const p of ["daily", "monthly"] as const) {
     const limit = budgets[p];
-    if (limit != null && spent[p] + amount > limit) throw new BudgetExceededError(p, limit, spent[p], amount);
+    if (limit != null && !approved.has(p) && spent[p] + amount > limit) throw new BudgetExceededError(p, limit, spent[p], amount);
   }
 }
 
@@ -124,13 +126,13 @@ async function ask(g: Guardrails, needs: string, instead: string): Promise<void>
 /**
  * Allowlist, approval-threshold and budget checks for money leaving the business. A key that was already
  * sent (and did not fail) skips them all: the stored request is returned without paying again.
- * Returns true when a human approved going over a budget (pass it to reserve as overBudgetOk).
+ * Returns the budget periods a human approved going over (pass it to reserve as overBudgetOk).
  */
 export async function guardPayout(
   g: Guardrails, store: Store, key: string, amount: number, recipient: string | null, summary: string, kind?: string,
-): Promise<boolean> {
+): Promise<Period[]> {
   const previous = await store.getRequest(key);
-  if (previous && previous.status !== "FAILED") return false;
+  if (previous && previous.status !== "FAILED") return [];
   // Every decision below adds exactly one approval-log entry (when the store keeps one).
   const log = async (decision: ApprovalDecision, text: string) => { await store.addApproval?.({ key, client: null, summary: text, decision }); };
   const list = allowed(g.allowedRecipients);
@@ -140,6 +142,7 @@ export async function guardPayout(
   }
   let decision: ApprovalDecision = "auto-approved";
   let shown = summary;
+  let approvedPeriods: Period[] = [];
   try {
     const threshold = g.approvalThreshold;
     if (threshold !== undefined && threshold !== null && amount > threshold) {
@@ -151,13 +154,14 @@ export async function guardPayout(
     if (limits && kind !== undefined && BUDGET_KINDS.includes(kind)) {
       if (!store.spent) throw new GuardrailError("Budgets are set but this store has no spent(); nothing was sent.");
       const spent = await store.spent();
-      const over = (["daily", "monthly"] as const).filter((p) => limits[p] !== undefined && spent[p] + amount > limits[p]!)
-        .map((p) => new BudgetExceededError(p, limits[p]!, spent[p], amount).message);
-      if (over.length) {
-        // One prompt names every budget it would exceed; the approval then covers them all.
+      const overPeriods = (["daily", "monthly"] as const).filter((p) => limits[p] !== undefined && spent[p] + amount > limits[p]!);
+      if (overPeriods.length) {
+        // One prompt names every budget it would exceed; the approval covers only those periods.
+        const over = overPeriods.map((p) => new BudgetExceededError(p, limits[p]!, spent[p], amount).message);
         shown = `${summary}: ${over.join(" ")}`;
         await ask(g, shown, "Raise the budget");
         decision = "over-budget";
+        approvedPeriods = [...overPeriods];
       }
     }
   } catch (exc) {
@@ -165,5 +169,5 @@ export async function guardPayout(
     throw exc;
   }
   await log(decision, shown);
-  return decision === "over-budget";
+  return approvedPeriods;
 }

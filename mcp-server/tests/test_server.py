@@ -5,7 +5,7 @@ import httpx
 import pytest
 import respx
 
-from mpesa_mcp import helpers, server
+from mpesa_mcp import helpers, receiver, server, store
 from mpesa_mcp.client import Config, DarajaClient
 from mpesa_mcp.receiver import CallbackReceiver
 from mpesa_mcp.store import Store
@@ -1227,3 +1227,82 @@ async def test_reconcile_needs_since_before_until(daraja):
 async def test_reconcile_is_visible_read_only():
     names = {t.name for t in await server.create_server(read_only=True).list_tools()}
     assert "mpesa_reconcile" in names
+
+
+async def test_rearm_clears_superseded_response_ids():
+    st = server.state()
+    st.save_request("k-rearm", "b2c", "FAILED", {"_ids": {"originator_conversation_id": "OCID-A"}}, ["OCID-A"])
+    assert st.reserve("k-rearm", "b2c", 100, "254712345678") is None
+    rec = st.get_request("k-rearm")
+    assert rec.ids == [] and rec.response == {}
+    out = await server.get_result("k-rearm", refresh=False)
+    assert out.status == "UNKNOWN" and out.ids == {}
+
+
+async def test_over_budget_approval_covers_only_approved_periods():
+    st = server.state()
+    st.reserve("p1", "b2c", 800, "254712345678")
+    # Approving only daily still enforces monthly atomically if another payout took it over.
+    st.reserve("p2", "b2c", 150, "254712345678")
+    with pytest.raises(store.BudgetExceeded) as exc:
+        st.reserve("p3", "b2c", 250, "254712345678", budgets={"daily": 1000, "monthly": 1100},
+                   over_budget_ok={"daily"})
+    assert exc.value.period == "monthly"
+
+
+async def test_verify_above_mismatch_message_and_c2b_replay(monkeypatch, daraja):
+    monkeypatch.setenv("DARAJA_VERIFY_ABOVE", "1000")
+    st = server.state()
+    # F-97: flagged STK mismatch message names the reason, not timeout.
+    st.reserve("stk-m", "stk", 1000, "254712345678")
+    st.save_request("stk-m", "stk", "ACCEPTED", {"_ids": {"checkout_request_id": "ws_m"}}, ["ws_m"])
+    cb = {"Body": {"stkCallback": {"CheckoutRequestID": "ws_m", "ResultCode": 0, "ResultDesc": "OK",
+                                   "CallbackMetadata": {"Item": [{"Name": "Amount", "Value": 1500},
+                                                                 {"Name": "MpesaReceiptNumber", "Value": "R1"}]}}}}
+    receiver.record_callback(st, "/mpesa/stk/callback", cb, verify_above=1000)
+    out = await server.get_result("stk-m", refresh=False)
+    assert out.status == "UNKNOWN" and "amount_mismatch" in out.message and "timeout" not in out.message.lower()
+
+    # F-107: replayed C2B callback must not reopen a confirmed or pending-with-query_ids row.
+    c2b = {"TransID": "C2B1", "TransAmount": "1500", "MSISDN": "254712345678", "BillRefNumber": "INV1"}
+    receiver.record_callback(st, "/mpesa/c2b/confirmation", c2b, verify_above=1000)
+    st.add_result(["C2B1", receiver.c2b_alias("C2B1")], "SUCCESS",
+                  {"kind": "c2b", "transaction_id": "C2B1", "amount": 1500,
+                   "verification": {"status": "confirmed", "reason": "confirmed", "query_ids": ["Q1"]}})
+    receiver.record_callback(st, "/mpesa/c2b/confirmation", c2b, verify_above=1000)
+    found = st.latest_result([receiver.c2b_alias("C2B1")])
+    assert found and found[0] == "SUCCESS" and found[1]["verification"]["status"] == "confirmed"
+
+
+async def test_readme_lists_every_tool():
+    import re
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Tools", 1)[1].split("\n## ", 1)[0]
+    listed = set(re.findall(r"`(mpesa_[a-z0-9_]+)`", section))
+    registered = {t.name for t in await server.create_server().list_tools()}
+    assert listed == registered
+    m = re.search(r"all (\d+) tools", readme)
+    assert m and int(m.group(1)) == len(registered)
+
+
+@pytest.mark.parametrize("first_amount, settled", [(1500, "confirmed"), (9000, "mismatch")])
+async def test_replayed_stk_callback_keeps_the_verified_result(daraja, first_amount, settled):
+    st = server.state()
+    st.reserve("stk-r", "stk", 1500, "254712345678")
+    st.save_request("stk-r", "stk", "ACCEPTED", {"_ids": {"checkout_request_id": "ws_r"}}, ["ws_r"])
+
+    def cb(amount):
+        return {"Body": {"stkCallback": {"CheckoutRequestID": "ws_r", "ResultCode": 0, "ResultDesc": "OK",
+                                         "CallbackMetadata": {"Item": [{"Name": "Amount", "Value": amount},
+                                                                       {"Name": "MpesaReceiptNumber", "Value": "R1"}]}}}}
+
+    parsed = receiver.record_callback(st, "/mpesa/stk/callback", cb(first_amount), verify_above=1000)
+    if settled == "confirmed":  # what STK Query stores once it agrees
+        st.add_result(["ws_r"], "SUCCESS", {**parsed, "verification": {**parsed["verification"], "status": "confirmed"}})
+    before = st.latest_result(["ws_r"])
+    assert before[1]["verification"]["status"] == settled
+
+    receiver.record_callback(st, "/mpesa/stk/callback", cb(1500), verify_above=1000)
+    assert st.latest_result(["ws_r"]) == before
+    assert st.get_request("stk-r").status == ("SUCCESS" if settled == "confirmed" else "UNKNOWN")

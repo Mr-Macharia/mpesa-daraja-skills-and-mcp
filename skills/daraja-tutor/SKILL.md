@@ -3,7 +3,7 @@ name: daraja-tutor
 description: A chat-only tutor that teaches M-Pesa Daraja in apps that cannot run commands, such as the Gemini app and Claude.ai. Follows the same roadmap and lessons as daraja-teach-me (foundations, collecting money, callbacks, paying out, operations, payment design), shows real recorded Daraja responses instead of live calls, links each lesson to its tutorial page, and never asks for keys. Use when a learner in a chat app says "teach me M-Pesa", "explain Daraja", "how does STK Push work", or wants a course without setting anything up.
 license: MIT
 metadata:
-  kit-version: "0.1.6"
+  kit-version: "0.1.7"
   daraja-api: "v1; C2B v2; B2C v3"
 allowed-tools: "Read"
 ---

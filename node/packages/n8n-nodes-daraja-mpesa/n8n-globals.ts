@@ -1,6 +1,6 @@
 /**
  * Injected by esbuild into the bundle (see the build script). n8n's community-node rules ban the
- * timer and process globals; the bundled mpesa-daraja library uses them, so the bundle gets these
+ * timer, process and console globals; the bundled mpesa-daraja library uses them, so the bundle gets these
  * stand-ins instead. Not part of the library's browser or Node builds.
  */
 import { sleep } from "n8n-workflow";
@@ -12,3 +12,6 @@ export function setTimeout(fn: () => unknown, ms = 0): void {
 
 // Only Daraja.fromEnv reads process.env, and the nodes configure Daraja from the credential instead.
 export const process = { env: {} as Record<string, string | undefined> };
+
+// The library warns only about results flagged by verifyAbove, which the nodes never set.
+export const console = { warn: (..._args: unknown[]): void => {} };

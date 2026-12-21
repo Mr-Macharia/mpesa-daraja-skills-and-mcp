@@ -3,7 +3,7 @@ name: daraja-b2c
 description: Implements Safaricom Daraja B2C payouts from a business shortcode to customers' M-Pesa wallets (BusinessPayment, SalaryPayment, PromotionPayment) and to Pochi la Biashara (B2Pochi). Covers the initiator and SecurityCredential, OriginatorConversationID idempotency, Result and QueueTimeOut callbacks, and result codes 2001, 2040, 8006 and 21. Use for refunds, salaries, withdrawals, winnings, commissions or any business-to-person disbursement.
 license: MIT
 metadata:
-  kit-version: "0.1.6"
+  kit-version: "0.1.7"
   daraja-api: "v1; B2C v3"
 ---
 

@@ -3,7 +3,7 @@ name: daraja-go-live
 description: "Takes a working Safaricom Daraja sandbox integration to production: choosing a Paybill, Till or Pochi la Biashara and what each costs, the documents Safaricom asks for, the Daraja portal Go Live flow, getting B2C and B2B enabled, production keys, passkey and certificate, switching DARAJA_ENV to production, and a first payment with real money. Every process fact is dated and sourced, and anything unconfirmed is marked. Use when preparing to go live, applying for a Paybill or Till for M-Pesa API use, or when production calls fail after sandbox worked."
 license: MIT
 metadata:
-  kit-version: "0.1.6"
+  kit-version: "0.1.7"
   daraja-api: "v1; C2B v2; B2C v3"
 ---
 

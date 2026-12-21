@@ -55,10 +55,11 @@ Then restart your agent and ask: *"Check my M-Pesa credentials, then send a KES 
 | `mpesa_get_result` | Final status by idempotency key or any Daraja ID (from captured callbacks; STK falls back to STK Query) | |
 | `mpesa_list_requests` | Past requests from the store, newest first, filtered by status, kind and time, each with its latest result (phones masked) | |
 | `mpesa_list_approvals` | The append-only approval log: every payout guard decision (refused, approved, auto-approved, over-budget) with key, client name, summary and time (phones masked) | |
+| `mpesa_spend` | Budgeted payouts from the store per EAT day, month and kind, plus what is left of daily/monthly budgets | |
 | `mpesa_stk_push_and_wait` | M-Pesa Express: push, then wait for callback / poll query; returns SUCCESS, FAILED or UNKNOWN | ✅ |
 | `mpesa_stk_push` / `mpesa_stk_query` | M-Pesa Express, fire-and-forget / status | ✅ / |
 | `mpesa_c2b_register_urls` / `mpesa_c2b_simulate` | C2B v2 (simulate = sandbox only) | |
-| `mpesa_pull_transactions` | Pull Transactions query | |
+| `mpesa_pull_transactions` / `mpesa_reconcile` | Pull Transactions query / read-only reconciliation against local receipts | |
 | `mpesa_b2c_payment` | B2C v3, B2Pochi | ✅ |
 | `mpesa_b2b_payment` | BusinessPayBill, BusinessBuyGoods, BusinessPayToBulk (B2C top-up), PayTaxToKRA | ✅ |
 | `mpesa_b2b_express_checkout` | B2B USSD push | ✅ |
@@ -148,6 +149,10 @@ mpesa check NLJ7RT61SV --wait   # Transaction Status by receipt, OriginatorConve
 mpesa result <id>   ·   mpesa balance --wait   ·   mpesa explain 1032
 mpesa history --since 7d [--status FAILED] [--csv > history.csv]   # phones masked unless --full
 mpesa history --approvals [--json|--csv]                          # every payout guard decision
+mpesa spend [--csv]                                               # payout totals and budget left
+mpesa reconcile --since today [--until …] [--json|--csv]          # compare Pull Transactions to local store
+mpesa mock [--port 8790] [--scenarios file.json]                  # local M-Pesa simulator (no account needed)
+mpesa learn check C1 --url http://localhost:8000                  # check a local receiver against a lesson
 mpesa skills install       # copy the Agent Skills into Claude Code, Codex, Cursor, …
 mpesa upgrade
 ```
@@ -201,7 +206,7 @@ Every tool the server offers takes up space in your agent's context, even when i
 
 | Setting | You get | Good for |
 |---|---|---|
-| unset (default) | all 27 tools | exploring everything |
+| unset (default) | all 28 tools | exploring everything |
 | `stk` | the basic tools plus the 3 STK Push tools | a shop that only takes STK payments |
 | `stk,payouts` | the above, plus B2C, B2B and B2B Express | a platform that collects and pays out |
 | `stk,c2b,ops` | STK, C2B, then transaction status, balance and reversal | reconciliation and support |

@@ -298,7 +298,7 @@ export class World {
     let receipt: string | undefined;
     let params: [string, unknown][] = [];
     if (code === 0) [code, desc, receipt, params] = this.run(job.api, body, job.ocid);
-    Object.assign(res, { ResultCode: code, ResultDesc: desc, TransactionID: receipt ?? this.newReceipt() });
+    Object.assign(res, { ResultCode: code, ResultDesc: desc, TransactionID: receipt ?? (code === 0 ? this.newReceipt() : "") });
     if (params.length) res.ResultParameters = { ResultParameter: params.map(([Key, Value]) => ({ Key, Value })) };
     return [body.ResultURL, { Result: res }];
   }

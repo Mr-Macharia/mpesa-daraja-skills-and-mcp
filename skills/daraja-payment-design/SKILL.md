@@ -3,7 +3,7 @@ name: daraja-payment-design
 description: Designs the system around M-Pesa Daraja calls so money is never lost or double-counted. Covers the payment state machine, an append-only ledger with integer shillings and unique receipts, callback confirmation handling, reversals versus B2C refunds, daily reconciliation, failure testing in the sandbox, and a go-live checklist, plus a script that scans a codebase for common integration mistakes. Use when building or reviewing a payment integration, designing payment tables, handling confirmations, refunds or reconciliation, or preparing to go live.
 license: MIT
 metadata:
-  kit-version: "0.1.6"
+  kit-version: "0.1.7"
   daraja-api: "v1; C2B v2; B2C v3"
 ---
 

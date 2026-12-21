@@ -54,26 +54,20 @@ Done when: tests cover a callback arriving in time, no callback with the status 
 Done when: every MCP tool and CLI command works in simulator mode; the scenarios above have tests in both languages; the README shows getting started with no Safaricom account.
 
 ### 7. Cost tracking and budgets
-- **Tracking:**
-  - money out by category, recipient and day;
-  - money in;
-  - M-Pesa fees from a dated tariff table.
-- **Budgets:**
-  - set by period (day, week, month) and scope (overall, category, recipient);
-  - set with `mpesa budget set` or a `DARAJA_BUDGETS` setting;
-  - each budget refuses, asks for approval, or alerts when crossed.
-- **Checked atomically:** the budget check happens in the same step that reserves the payment key (item 1).
-- **What agents see:** every money tool reports the budget left, and approval prompts say how much of the budget a payout uses.
-- **Reports:** `mpesa spend` (with `--csv`), and a read-only `mpesa_spending_summary` tool.
+- **Tracking:** B2C, B2B and tax payouts recorded with amount and recipient in the local store.
+- **Budgets:** `DARAJA_DAILY_BUDGET` and `DARAJA_MONTHLY_BUDGET` (whole shillings per EAT day and calendar month), checked atomically inside `reserve()`, requiring human approval to go over.
+- **Reports:** `mpesa spend` (with `--csv`), read-only `mpesa_spend` tool, Node `spend()`, and n8n **Get Spend**.
+- *(Weekly/category/recipient budgets and tariff-table fee estimates move to Later.)*
 
-Done when: two concurrent payouts can't overspend a budget (tested in both languages), and the refuse, approve and alert paths are tested.
+Done when: two concurrent payouts can't overspend a budget (tested in both languages), and over-budget approval and refusal paths are tested.
 
 ### 8. A verified n8n node, usable as an AI Agent tool
 - Bundle `mpesa-daraja` into the n8n package, so it has no runtime dependencies. Keep environment and file access out of the bundle.
-- Set `usableAsTool: true`. In the tool version, the AI can't set `Approved`, and only read-only operations and STK Push are on until the credential allows payouts.
-- Run n8n's linter and `@n8n/scan-community-package` in CI, then submit for verification.
+- Set `usableAsTool: true`, and document keeping `Approved` and `Idempotency Key` mapped from workflow steps rather than the AI model.
+- Add optional Redis REST external idempotency store credential (`SET NX` before send), with `Approved` required on every payout when no store is attached.
+- Run `@n8n/scan-community-package` in CI, then submit for verification.
 
-Done when: the package installs with no dependencies, the scan passes, and a test shows the tool version can't set `Approved`.
+Done when: the package installs with no dependencies, the scan passes, and tests cover `usableAsTool`, the approval guard, and the Redis store.
 
 ### 9. Chat-only tutor
 - A version of `daraja-teach-me` for chat apps that can't run commands, such as the Gemini app and Claude.ai. It uses the same lessons, shows real recorded responses from the fixtures, and links each lesson to the website.

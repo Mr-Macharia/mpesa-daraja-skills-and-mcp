@@ -19,7 +19,7 @@ Your Daraja keys stay on your server. Nobody else holds them.
 
 - **A token is required.** Clients send `Authorization: Bearer <token>`. The server refuses to start without a token of 32+ characters. Set either `DARAJA_MCP_TOKEN` or `DARAJA_MCP_TOKENS`, not both (see [One token per client](#one-token-per-client)). `/healthz` is open, and callbacks are protected by the secret token in their path (Safaricom sends no auth header).
 - **It starts cautious.** Unless you set them, `DARAJA_READ_ONLY=true` (no money tools) and `DARAJA_APPROVAL_THRESHOLD=0` (every payout asks in the chat). Collections (STK Push) never ask, because the customer enters their PIN.
-- **To let agents move money**, set `DARAJA_READ_ONLY=false`, and raise the threshold if small payouts shouldn't ask. Add `DARAJA_ALLOWED_RECIPIENTS` for payroll-style setups.
+- **To let agents move money**, set `DARAJA_READ_ONLY=false`, and raise the threshold if small payouts shouldn't ask. Set `DARAJA_DAILY_BUDGET` and `DARAJA_MONTHLY_BUDGET` to cap total payouts per EAT day and month (going over asks for approval), and add `DARAJA_ALLOWED_RECIPIENTS` for payroll-style setups.
 
 Clients that can't show approval prompts (many automation tools, including n8n today) get a refusal for payouts above the threshold. That is deliberate: nothing is sent without a human yes.
 

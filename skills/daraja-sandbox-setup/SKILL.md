@@ -3,7 +3,7 @@ name: daraja-sandbox-setup
 description: "Sets up a Safaricom Daraja sandbox from scratch: creating the developer account and app with the right products, finding test credentials (shortcodes, passkey, initiator, certificate), writing the .env file, exposing callbacks through a tunnel, and smoke testing each API. Use when starting a new M-Pesa integration or when a sandbox setup is broken; for production, use daraja-go-live."
 license: MIT
 metadata:
-  kit-version: "0.1.6"
+  kit-version: "0.1.7"
   daraja-api: "v1; C2B v2; B2C v3"
 ---
 

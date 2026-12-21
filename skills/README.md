@@ -22,6 +22,12 @@ Agent Skills for building Safaricom M-Pesa Daraja integrations. Each folder hold
 | [`daraja-troubleshooting`](daraja-troubleshooting/SKILL.md) | Error and result codes, debug procedure, retry policy | `scripts/explain_code.py`, `reference.md` |
 | [`daraja-teach-me`](daraja-teach-me/SKILL.md) | Sandbox-only tutor: roadmap by category, lessons with check questions, build-your-own-gateway track | `lessons.md`, `gateway-track.md` |
 | [`daraja-tutor`](daraja-tutor/SKILL.md) | Chat-only tutor for the Gemini app and Claude.ai: same lessons, recorded responses, never asks for keys | `lessons.md`, `responses.md` (generated) |
+| [`daraja-payment-design`](daraja-payment-design/SKILL.md) | Payment state machine, double-entry ledger, confirmation handling, refunds vs reversals, reconciliation, audit script | `scripts/check_integration.py` |
+| [`daraja-checkout`](daraja-checkout/SKILL.md) | Use-case recipe: STK Push checkout flow for shops and apps | |
+| [`daraja-payouts`](daraja-payouts/SKILL.md) | Use-case recipe: idempotent B2C/B2B payouts to drivers, suppliers, and customers | |
+| [`daraja-paybill-collections`](daraja-paybill-collections/SKILL.md) | Use-case recipe: Paybill/Till C2B collections, validation, and reconciliation | |
+| [`daraja-recurring-billing`](daraja-recurring-billing/SKILL.md) | Use-case recipe: subscriptions and standing orders with Ratiba | |
+| [`daraja-agent-storefront`](daraja-agent-storefront/SKILL.md) | Use-case recipe: agent-only seller with local sales log | `scripts/sales_log.py` |
 
 ## Install
 

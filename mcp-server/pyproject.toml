@@ -1,6 +1,6 @@
 [project]
 name = "mpesa-daraja-mcp"
-version = "0.1.6"
+version = "0.1.7"
 description = "MCP server and `mpesa` CLI that let AI agents call Safaricom's M-Pesa Daraja API safely: STK Push, C2B, B2C, B2B, status, balance, reversal, QR, Ratiba, Bill Manager"
 readme = "README.md"
 license = "MIT"

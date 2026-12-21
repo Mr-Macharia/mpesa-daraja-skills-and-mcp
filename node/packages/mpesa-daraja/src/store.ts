@@ -79,9 +79,9 @@ export function ledgerRows(records: Iterable<RequestRecord>, f: { since?: number
 export interface ReserveOptions {
   amount?: number | null;
   recipient?: string | null;
-  /** Limits in KES. A send that would go over throws BudgetExceededError, unless overBudgetOk (a human approved). */
+  /** Limits in KES. A send that would go over throws BudgetExceededError, unless covered by overBudgetOk. */
   budgets?: Budgets;
-  overBudgetOk?: boolean;
+  overBudgetOk?: boolean | readonly Period[];
 }
 
 const LISTED = ["ACCEPTED", "SUCCESS", "FAILED", "UNKNOWN"];
@@ -157,8 +157,8 @@ export class MemoryStore implements Store {
     const now = Date.now() / 1000;
     checkBudgets(this.requests.values(), kind, opts, now);
     for (const id of prev?.ids ?? []) if (this.index.get(id) === key) this.index.delete(id);
-    // A re-sent FAILED key spends today's budget: createdAt moves to now.
-    this.requests.set(key, { key, kind, status: "SENDING", response: prev?.response ?? {}, ids: [],
+    // A re-sent FAILED key spends today's budget: createdAt moves to now, and earlier response/_ids are cleared.
+    this.requests.set(key, { key, kind, status: "SENDING", response: {}, ids: [],
       amount: opts.amount ?? null, recipient: opts.recipient ?? null,
       attempts: (prev?.attempts ?? 0) + 1, createdAt: now, updatedAt: now });
     return undefined;

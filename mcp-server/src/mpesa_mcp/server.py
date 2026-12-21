@@ -358,22 +358,22 @@ APPROVER: ContextVar[Callable[[str], bool | Awaitable[bool]] | None] = ContextVa
 
 
 async def _guard_payout(ctx: Context | None, key: str, amount: int, recipient: str | None, summary: str,
-                        kind: str | None = None) -> bool:
+                        kind: str | None = None) -> set[str]:
     """Allowlist, approval-threshold and budget checks for money leaving the business.
 
     A key that was already sent skips them all: _send_once returns the stored request without paying.
-    Returns True when a human approved going over a budget (pass it to _send_once as over_budget_ok).
+    Returns the set of budget periods a human approved going over (pass it to _send_once as over_budget_ok).
     """
     st = state()
     previous = st.get_request(key)
     if previous and previous.status != FAILED:
-        return False
+        return set()
     # Every decision below adds exactly one approval-log entry: the text shown, and the outcome.
     allowed = allowed_recipients()
     if allowed is not None and recipient is not None and recipient not in allowed:
         st.add_approval(key, "refused", summary, CLIENT.get())
         raise PermissionError(f"Refusing to pay {recipient}: not in DARAJA_ALLOWED_RECIPIENTS. Nothing was sent.")
-    decision, shown = "auto-approved", summary
+    decision, shown, approved_periods = "auto-approved", summary, set()
     try:
         threshold = approval_threshold()
         if threshold is not None and amount > threshold:
@@ -383,18 +383,19 @@ async def _guard_payout(ctx: Context | None, key: str, amount: int, recipient: s
         limits = budgets()
         if kind in BUDGET_KINDS and limits:
             spent = st.spent()
-            over = [str(BudgetExceeded(p, lim, spent[p], amount)) for p, lim in limits.items()
-                    if spent[p] + amount > lim]
-            if over:
-                # One prompt names every budget it would exceed; the approval then covers them all.
-                shown = f"{summary}: {' '.join(over)}"
+            over_periods = [(p, str(BudgetExceeded(p, lim, spent[p], amount))) for p, lim in limits.items()
+                            if spent[p] + amount > lim]
+            if over_periods:
+                # One prompt names every budget it would exceed; the approval covers only those periods.
+                shown = f"{summary}: {' '.join(msg for _, msg in over_periods)}"
                 await _ask_approval(ctx, shown, "Raise the budget")
                 decision = "over-budget"
+                approved_periods = {p for p, _ in over_periods}
     except PermissionError:
         st.add_approval(key, "refused", shown, CLIENT.get())
         raise
     st.add_approval(key, decision, shown, CLIENT.get())
-    return decision == "over-budget"
+    return approved_periods
 
 
 async def _ask_approval(ctx: Context | None, needs: str, instead: str) -> None:
@@ -469,7 +470,12 @@ def _outcome(key: str | None, kind: str, status: str, ids: dict[str, str], raw: 
     parsed = parsed or {}
     code = parsed.get("result_code")
     ref = key or next(iter(ids.values()), "")
-    msg = _message(status, kind, ref)
+    ver = parsed.get("verification") if isinstance(parsed, dict) else None
+    if status == UNKNOWN and isinstance(ver, dict) and ver.get("status") == "mismatch":
+        msg = (f"Not trusted ({ver.get('reason')}): callback verification failed. Do not resend or deliver; "
+               "check the receipt in the M-Pesa portal or with mpesa_transaction_status.")
+    else:
+        msg = _message(status, kind, ref)
     if duplicate:
         msg = f"Duplicate suppressed: this idempotency_key was already sent ({status}). " + msg
     return Outcome(
@@ -492,7 +498,7 @@ def _record_outcome(rec: RequestRecord, duplicate: bool) -> Outcome:
 
 async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
                      extra_ids: dict[str, str] | None = None, amount: int | None = None,
-                     recipient: str | None = None, over_budget_ok: bool = False) -> Outcome:
+                     recipient: str | None = None, over_budget_ok: bool | set[str] | frozenset[str] = False) -> Outcome:
     """Send a request at most once per idempotency key (FAILED requests may be re-sent).
 
     The key is reserved (SENDING) before the request leaves, so racing calls and a crash between

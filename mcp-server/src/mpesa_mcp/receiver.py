@@ -157,8 +157,19 @@ def record_callback(store: Store, path: str, payload: dict, verify_above: int | 
     else:
         status = SUCCESS if parsed.get("success") else FAILED
         if status == SUCCESS and parsed.get("kind") == "stk" and verify_above is not None:
+            # A replayed STK callback must not overwrite a confirmed or flagged verification row.
+            cid = parsed.get("checkout_request_id")
+            existing = store.latest_result([str(cid)]) if cid else None
+            ver_status = (existing[1].get("verification") or {}).get("status") if existing else None
+            if ver_status in ("confirmed", "mismatch"):
+                return existing[1]
             status = _verify_stk(store, parsed, verify_above)
         elif status == SUCCESS and parsed.get("kind") == "c2b" and verify_above is not None:
+            # A replayed C2B callback must not reopen a held, confirmed, or flagged verification row.
+            txn_id = parsed.get("transaction_id")
+            existing = store.latest_result([c2b_alias(txn_id)]) if txn_id else None
+            if existing is not None:
+                return existing[1]
             # The raw TransAmount: the parser turns a missing amount into 0, which would skip the check.
             verdict = helpers.c2b_verdict(verify_above, payload.get("TransAmount"), parsed.get("transaction_id"))
             if verdict["reason"] != "not_required":

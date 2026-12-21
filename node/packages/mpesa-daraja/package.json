@@ -1,6 +1,6 @@
 {
   "name": "mpesa-daraja",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Node.js client for Safaricom's M-Pesa Daraja API, built for apps and AI agents: STK Push, B2C, B2B, status, reversal and callbacks, with validation, idempotency and payout guardrails. Includes Vercel AI SDK tools.",
   "author": "Gichogu Macharia (https://github.com/Mr-Macharia)",
   "homepage": "https://agent-kit.gichogumacharia.tech/",
