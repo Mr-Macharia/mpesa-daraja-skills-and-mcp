@@ -130,11 +130,15 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=10, isolation_level=None)
         _enable_wal(self._db)
         self._db.executescript(_SCHEMA)
-        have = {row[1] for row in self._db.execute("PRAGMA table_info(requests)")}
-        for name, sql_type in _LEDGER_COLUMNS:  # databases created before the ledger
-            if name not in have:
-                self._db.execute(f"ALTER TABLE requests ADD COLUMN {name} {sql_type}")
         self._lock = threading.Lock()
+        if self._missing_columns():  # a database created before the ledger
+            with self._tx():  # check again under the write lock: another process may have added them
+                for name, sql_type in self._missing_columns():
+                    self._db.execute(f"ALTER TABLE requests ADD COLUMN {name} {sql_type}")
+
+    def _missing_columns(self) -> list[tuple[str, str]]:
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(requests)")}
+        return [column for column in _LEDGER_COLUMNS if column[0] not in have]
 
     @contextmanager
     def _tx(self) -> Iterator[None]:

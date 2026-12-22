@@ -850,7 +850,16 @@ def test_store_open_waits_for_another_process_creating_it(tmp_path):
     st = Store(path)
     release.join()
     other.close()
-    assert st.reserve("k", "b2c", 100) is None
+    assert st._db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
+def test_store_upgrade_tolerates_another_process_upgrading_first(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    Store(path)  # the other process has already added the columns
+    current = Store._missing_columns
+    stale = iter([[("amount", "INTEGER")]])  # this process looked before that
+    monkeypatch.setattr(Store, "_missing_columns", lambda self: next(stale, None) or current(self))
+    assert Store(path).reserve("k", "b2c", 100) is None
 
 
 def test_budget_race_lets_one_reserve_through(tmp_path):
