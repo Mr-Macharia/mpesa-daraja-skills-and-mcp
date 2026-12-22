@@ -64,6 +64,21 @@ jobs:
               npm publish "./$dir" --provenance --access public
             fi
           done
+      - name: Wait for npm to finish processing the n8n package
+        # npm accepts a publish minutes before serving it, and its CDN caches 404s for 5 minutes.
+        # Checks everything the scan reads: metadata (its "//" included), attestations and tarball.
+        run: |
+          name=n8n-nodes-daraja-mpesa
+          version=$(node -p "require('./packages/$name/package.json').version")
+          for i in $(seq 1 90); do
+            if curl -sf -m 10 "https://registry.npmjs.org//$name" | jq -e --arg v "$version" '.versions[$v]' >/dev/null &&
+              curl -sf -m 10 "https://registry.npmjs.org/-/npm/v1/attestations/$name@$version" >/dev/null &&
+              npm -q pack "$name@$version" --prefer-online --pack-destination "$RUNNER_TEMP" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "$name@$version not available on npm after 15 minutes"; exit 1
       - name: n8n scan of the published package (provenance and attested source)
         run: |
           version=$(node -p "require('./packages/n8n-nodes-daraja-mpesa/package.json').version")
