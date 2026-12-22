@@ -135,6 +135,7 @@ def live(monkeypatch):
     monkeypatch.setenv("DARAJA_SIMULATOR_URL", sim.url)
     monkeypatch.setattr(server, "_state", store)
     monkeypatch.setattr(server, "STK_POLL_S", 0.01)
+    monkeypatch.setattr(server, "WAIT_POLL_S", 0.01)
     cfg = Config(env="simulator", consumer_key="k", consumer_secret="s", shortcode="174379",
                  passkey=SANDBOX_PASSKEY, callback_base_url=f"http://127.0.0.1:{rx.port}", callback_token=TOKEN,
                  initiator_name="testapi", security_credential="simulator")

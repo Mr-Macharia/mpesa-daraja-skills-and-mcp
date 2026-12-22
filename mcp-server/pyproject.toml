@@ -59,3 +59,5 @@ packages = ["src/mpesa_mcp"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
+# Print every thread's stack when a test stalls, before CI's job timeout ends the run.
+faulthandler_timeout = 60

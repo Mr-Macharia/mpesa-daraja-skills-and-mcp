@@ -5,6 +5,11 @@ updates:
     schedule: { interval: weekly }
     groups:
       python: { patterns: ["*"] }
+  - package-ecosystem: npm
+    directory: /node
+    schedule: { interval: weekly }
+    groups:
+      node: { patterns: ["*"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
