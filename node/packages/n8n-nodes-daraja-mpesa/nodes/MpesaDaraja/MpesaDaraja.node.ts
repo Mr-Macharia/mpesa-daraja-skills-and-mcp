@@ -1,4 +1,4 @@
-import { NodeOperationError } from "n8n-workflow";
+import { NodeConnectionTypes, NodeOperationError } from "n8n-workflow";
 import type {
   IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodeType, INodeTypeDescription,
 } from "n8n-workflow";
@@ -14,20 +14,20 @@ const properties: INodeProperties[] = [
   {
     displayName: "Operation", name: "operation", type: "options", noDataExpression: true, default: "stkPushAndWait",
     options: [
-      { name: "STK Push and Wait", value: "stkPushAndWait", action: "Charge a customer and wait for the result",
-        description: "Send a PIN prompt and wait for SUCCESS, FAILED or UNKNOWN" },
-      { name: "STK Push", value: "stkPush", action: "Send a PIN prompt",
-        description: "Returns ACCEPTED straight away. The result arrives on the M-Pesa Trigger." },
-      { name: "STK Query", value: "stkQuery", action: "Check an STK push" },
+      { name: "Account Balance", value: "accountBalance", action: "Request the shortcode balances" },
+      { name: "B2B Payment", value: "b2b", action: "Pay a business", description: "Paybill, Till, or KRA tax" },
+      { name: "B2C Payment", value: "b2c", action: "Pay a customer", description: "Pay or refund an M-Pesa wallet" },
       { name: "Get Result", value: "getResult", action: "Get the stored result of a request",
         description: "By idempotency key or any Daraja ID, from callbacks this workflow's M-Pesa Trigger received" },
       { name: "Get Spend", value: "spend", action: "Get payout totals and budget left",
         description: "B2C, B2B and tax payouts recorded in this workflow, per EAT day, month and kind" },
-      { name: "B2C Payment", value: "b2c", action: "Pay a customer", description: "Pay or refund an M-Pesa wallet" },
-      { name: "B2B Payment", value: "b2b", action: "Pay a business", description: "Paybill, Till, or KRA tax" },
-      { name: "Transaction Status", value: "transactionStatus", action: "Ask M-Pesa for a transaction's final state" },
-      { name: "Account Balance", value: "accountBalance", action: "Request the shortcode balances" },
       { name: "Reverse Transaction", value: "reverse", action: "Reverse a C2B payment" },
+      { name: "STK Push", value: "stkPush", action: "Send a PIN prompt",
+        description: "Returns ACCEPTED straight away. The result arrives on the M-Pesa Trigger." },
+      { name: "STK Push and Wait", value: "stkPushAndWait", action: "Charge a customer and wait for the result",
+        description: "Send a PIN prompt and wait for SUCCESS, FAILED or UNKNOWN" },
+      { name: "STK Query", value: "stkQuery", action: "Check an STK push" },
+      { name: "Transaction Status", value: "transactionStatus", action: "Check the final state of a transaction" },
     ],
   },
   { displayName: "Phone", name: "phone", type: "string", default: "", required: true, placeholder: "0712345678",
@@ -58,7 +58,7 @@ const properties: INodeProperties[] = [
   {
     displayName: "Idempotency Key", name: "idempotencyKey", type: "string", default: "",
     description: "A stable ID such as the order ID. Running again with the same key never charges or pays twice. Required for payouts (except KRA tax).",
-    required: false, ...show("stkPush", "stkPushAndWait", "b2c", "b2b"),
+    ...show("stkPush", "stkPushAndWait", "b2c", "b2b"),
   },
   {
     displayName: "Callback URL", name: "callbackUrl", type: "string", default: "", required: true,
@@ -67,7 +67,12 @@ const properties: INodeProperties[] = [
   },
   {
     displayName: "Approved", name: "approved", type: "boolean", default: false,
-    description: "Whether a human approved this payout. Every B2C, B2B and reversal needs it (with an idempotency store attached, only those above the Approval Threshold); set it from an approval step, never from an AI agent.",
+    description: "Whether a human approved this payout. Every B2C, B2B and reversal needs it, unless Use Approval Threshold is on; set it from an approval step, never from an AI agent.",
+    ...show(...PAYOUTS),
+  },
+  {
+    displayName: "Use Approval Threshold", name: "useApprovalThreshold", type: "boolean", default: false,
+    description: "Whether payouts up to the credential's Approval Threshold may run without Approved. Works only when the credential has an idempotency store. Never let an AI agent set it.",
     ...show(...PAYOUTS),
   },
 ];
@@ -76,15 +81,15 @@ export class MpesaDaraja implements INodeType {
   description: INodeTypeDescription = {
     displayName: "M-Pesa Daraja",
     name: "mpesaDaraja",
-    icon: "file:mpesa.svg",
+    icon: "file:../../icons/mpesa.svg",
     group: ["transform"],
     version: 1,
     subtitle: '={{$parameter["operation"]}}',
     description: "Charge, pay and check M-Pesa payments with Safaricom Daraja. ACCEPTED means sent, not paid.",
     defaults: { name: "M-Pesa Daraja" },
-    inputs: ["main"],
-    outputs: ["main"],
-    credentials: [{ name: "mpesaDarajaApi", required: true }, { name: "mpesaIdempotencyRedis", required: false }],
+    inputs: [NodeConnectionTypes.Main],
+    outputs: [NodeConnectionTypes.Main],
+    credentials: [{ name: "mpesaDarajaApi", required: true }],
     usableAsTool: true,
     properties,
   };
@@ -93,12 +98,16 @@ export class MpesaDaraja implements INodeType {
     const creds = (await this.getCredentials("mpesaDarajaApi")) as IDataObject;
     const out: INodeExecutionData[] = [];
     // Optional Redis store: every key is claimed there before a send, across executions and crashes.
-    const external = Boolean(this.getNode().credentials?.mpesaIdempotencyRedis);
+    const external = Boolean(creds.idempotencyStoreUrl || creds.idempotencyStoreToken);
+    // 0.2.0 kept the store in its own credential. Refuse rather than send without the store the user set up.
+    if (!external && this.getNode().credentials?.mpesaIdempotencyRedis) {
+      throw new NodeOperationError(this.getNode(), "The idempotency store moved: copy its URL and token into the M-Pesa Daraja API credential. Nothing was sent.");
+    }
     let claim: ((key: string) => Promise<boolean>) | undefined;
     if (external) {
       const prefix = `mpesa:${creds.environment === "production" ? "production" : "sandbox"}:${String(creds.shortcode ?? "").trim()}:`;
       try {
-        claim = redisClaim((o) => this.helpers.httpRequest(o), await this.getCredentials("mpesaIdempotencyRedis"), prefix);
+        claim = redisClaim((o) => this.helpers.httpRequest(o), creds, prefix);
       } catch (exc) {
         throw new NodeOperationError(this.getNode(), exc instanceof Error ? exc.message : String(exc));
       }
@@ -109,8 +118,10 @@ export class MpesaDaraja implements INodeType {
       const p = <T = string>(name: string, fallback?: T) => this.getNodeParameter(name, i, fallback) as T;
       const op = p("operation");
       const optional = (name: string) => p(name, "").trim() || undefined;
+      // Per node, because the credential's store and threshold are shared by every node that uses it.
+      const useThreshold = external && PAYOUTS.includes(op) && p<boolean>("useApprovalThreshold", false) === true;
       try {
-        const daraja = await client(creds, store, PAYOUTS.includes(op) && p("approved", false), external);
+        const daraja = await client(creds, store, PAYOUTS.includes(op) && p("approved", false), useThreshold);
         const url = CALLBACK.includes(op) ? p("callbackUrl").trim() : "";
         const urls = { resultUrl: url, timeoutUrl: url && `${url}${url.includes("?") ? "&" : "?"}timeout=1` };
         const stk = () => ({
@@ -141,13 +152,13 @@ export class MpesaDaraja implements INodeType {
             result = await daraja.reverseTransaction({ transactionId: p("transactionId").trim(), amount: p<number>("amount"),
               remarks: p("remarks"), ...urls });
             break;
-          default: throw new Error(`Unknown operation '${op}'`);
+          default: throw new NodeOperationError(this.getNode(), `Unknown operation '${op}'`);
         }
         out.push({ json: result as IDataObject, pairedItem: { item: i } });
       } catch (exc) {
         let message = exc instanceof Error ? exc.message : String(exc);
         if (message.startsWith("Payout not approved")) {
-          message += external
+          message += useThreshold
             ? " Payouts above the Approval Threshold need a human approval step that sets Approved (see the README)."
             : " Every payout needs a human approval step that sets Approved (see the README).";
         }

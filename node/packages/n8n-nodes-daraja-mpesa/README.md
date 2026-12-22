@@ -17,7 +17,7 @@ Install in n8n: **Settings → Community Nodes → Install** → `n8n-nodes-dara
 
 - **ACCEPTED is not paid.** STK Push returns `ACCEPTED`. Only the trigger's `SUCCESS`, STK Query or Transaction Status confirm a payment. STK Push and Wait waits for the final result.
 - **Idempotency.** Give each charge or payout an **Idempotency Key**, such as the order ID. Running the node again with the same key returns the stored request instead of charging or paying twice. If a payout's outcome is `UNKNOWN`, check it with Get Result or Transaction Status before you decide anything.
-- **Guardrails** on the credential: production is refused until **Allow Live Money Movement** is on; **Read Only**; **Allowed Recipients**; **Daily Budget** and **Monthly Budget** (whole shillings of B2C, B2B and tax payouts per EAT day and month; the **Get Spend** operation shows what is left); and every payout (B2C, B2B, reversal) needs **Approved** set to true, for example from a Wait or approval step. Never let an AI agent set it. Approval is required because of the crash limit below: it puts a human between a lost reservation and a second payment. With an [idempotency store](#idempotency-store) attached, only payouts above the credential's **Approval Threshold (KES)** need it.
+- **Guardrails** on the credential: production is refused until **Allow Live Money Movement** is on; **Read Only**; **Allowed Recipients**; **Daily Budget** and **Monthly Budget** (whole shillings of B2C, B2B and tax payouts per EAT day and month; the **Get Spend** operation shows what is left); and every payout (B2C, B2B, reversal) needs **Approved** set to true, for example from a Wait or approval step. Never let an AI agent set it. Approval is required because of the crash limit below: it puts a human between a lost reservation and a second payment. With an [idempotency store](#idempotency-store) set, a node can turn on **Use Approval Threshold**, and then only payouts above the credential's **Approval Threshold (KES)** need it.
 - A trigger result with status `UNKNOWN` came from a queue timeout.
 
 ## Use as an AI Agent tool
@@ -25,6 +25,7 @@ Install in n8n: **Settings → Community Nodes → Install** → `n8n-nodes-dara
 **M-Pesa Daraja** can be attached to an n8n **AI Agent** node as a tool (the trigger cannot). The agent fills the fields from the conversation. Keep these out of its hands:
 
 - **Approved**: set it from a human approval step or fix it to false. An agent that can set it can pay anyone.
+- **Use Approval Threshold**: leave it off, or fix it yourself. An agent that can set it can skip approval up to the threshold.
 - **Idempotency Key**: map it from your order or invoice ID, not from the agent, so a retry reuses the same key.
 - Report `ACCEPTED` to users as "sent", not "paid". Only Get Result, STK Query or Transaction Status confirms the outcome.
 
@@ -32,11 +33,15 @@ On older self-hosted n8n versions, set `N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=
 
 ## Idempotency store
 
-Optional, for payouts that may run in parallel or must survive a crash. Create an **M-Pesa Idempotency Store (Redis REST)** credential with the HTTPS REST URL and token of a Redis REST API that takes a JSON command array (for example, an Upstash database), and attach it to the M-Pesa Daraja node.
+Optional, for payouts that may run in parallel or must survive a crash. On the **M-Pesa Daraja API** credential, set **Idempotency Store URL** and **Idempotency Store Token** to the HTTPS REST URL and token of a Redis REST API that takes a JSON command array (for example, an Upstash database). Every M-Pesa Daraja node using that credential then uses the store.
+
+**Upgrading from 0.2.0:** the store had its own credential there. Copy its URL and token into the M-Pesa Daraja API credential. Until you do, nodes that had it attached refuse to run and send nothing. The store now applies to every node using that credential, so use the same store as before. Keys already claimed there stay claimed; in a different or empty store, a payout that was already sent can be sent again. If your nodes used different stores, give them separate M-Pesa Daraja API credentials.
+
+If you relied on the approval threshold, also turn on **Use Approval Threshold** in each node that should use it. It is off by default, so every payout needs **Approved** until you do.
 
 Before each send, the node claims `mpesa:<environment>:<shortcode>:<idempotency key>#<attempt>` with `SET ... NX`. Only one execution can win a claim, so parallel executions and a rerun after a crash cannot send the same key twice; the loser returns `UNKNOWN` and sends nothing (check the status, then reuse the same key). A FAILED payout re-sent with the same key claims the next attempt. If the store cannot be reached, nothing is sent. Claim keys never expire: keep them, since they are the record of what was sent.
 
-With the store attached, set **Approval Threshold (KES)** on the M-Pesa credential: payouts above it still need **Approved**. Empty means every payout still needs it. Without a store the threshold is ignored.
+To let small payouts run without **Approved**, set **Approval Threshold (KES)** on the M-Pesa credential and turn on **Use Approval Threshold** in the node: payouts above it still need **Approved**. An empty threshold means every payout still needs it. Without a store the threshold is ignored.
 
 The store only claims keys. Results, the ledger and budgets stay in static data, so the budget limit below still applies.
 
@@ -60,7 +65,9 @@ The trigger's URL ends in `/callback`, so it is accepted as a C2B Validation or 
 cd node && npm install && npm run build && npm test
 ```
 
-To run n8n's scan locally, pack the package and scan the unpacked copy, as CI does (the scanner reads `npm pack --json`, whose output npm 12 changed, so use npm 10 or 11):
+`npm run lint:n8n -w n8n-nodes-daraja-mpesa` lints the TypeScript source with n8n's rules, which n8n's own scan does only after publishing.
+
+To run n8n's scan of the built package locally, pack the package and scan the unpacked copy, as CI does (the scanner reads `npm pack --json`, whose output npm 12 changed, so use npm 10 or 11):
 
 ```bash
 cd node && npm pack -w n8n-nodes-daraja-mpesa --pack-destination /tmp/n8n-scan

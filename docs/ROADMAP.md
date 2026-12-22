@@ -64,7 +64,7 @@ Done when: two concurrent payouts can't overspend a budget (tested in both langu
 ### 8. A verified n8n node, usable as an AI Agent tool
 - Bundle `mpesa-daraja` into the n8n package, so it has no runtime dependencies. Keep environment and file access out of the bundle.
 - Set `usableAsTool: true`, and document keeping `Approved` and `Idempotency Key` mapped from workflow steps rather than the AI model.
-- Add optional Redis REST external idempotency store credential (`SET NX` before send), with `Approved` required on every payout when no store is attached.
+- Add optional Redis REST external idempotency store (`SET NX` before send), with `Approved` required on every payout when no store is set.
 - Run `@n8n/scan-community-package` in CI, then submit for verification.
 
 Done when: the package installs with no dependencies, the scan passes, and tests cover `usableAsTool`, the approval guard, and the Redis store.

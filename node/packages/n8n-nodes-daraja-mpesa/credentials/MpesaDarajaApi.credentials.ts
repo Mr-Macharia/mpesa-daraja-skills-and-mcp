@@ -1,24 +1,23 @@
-import type { ICredentialTestRequest, ICredentialType, INodeProperties } from "n8n-workflow";
-
-const secret = { typeOptions: { password: true } };
+import type { ICredentialTestRequest, ICredentialType, Icon, INodeProperties } from "n8n-workflow";
 
 export class MpesaDarajaApi implements ICredentialType {
   name = "mpesaDarajaApi";
   displayName = "M-Pesa Daraja API";
+  icon: Icon = "file:../icons/mpesa.svg";
   documentationUrl = "https://github.com/Mr-Macharia/mpesa-daraja-skills-and-mcp/tree/main/node/packages/n8n-nodes-daraja-mpesa";
   properties: INodeProperties[] = [
     {
       displayName: "Environment", name: "environment", type: "options", default: "sandbox",
       options: [{ name: "Sandbox", value: "sandbox" }, { name: "Production", value: "production" }],
     },
-    { displayName: "Consumer Key", name: "consumerKey", type: "string", default: "", required: true, ...secret },
-    { displayName: "Consumer Secret", name: "consumerSecret", type: "string", default: "", required: true, ...secret },
+    { displayName: "Consumer Key", name: "consumerKey", type: "string", default: "", required: true, typeOptions: { password: true } },
+    { displayName: "Consumer Secret", name: "consumerSecret", type: "string", default: "", required: true, typeOptions: { password: true } },
     { displayName: "Shortcode", name: "shortcode", type: "string", default: "174379", description: "Your Paybill or Till (sandbox: 174379 for STK, 600000 for payouts)" },
-    { displayName: "Passkey", name: "passkey", type: "string", default: "", description: "For STK Push", ...secret },
+    { displayName: "Passkey", name: "passkey", type: "string", default: "", description: "For STK Push", typeOptions: { password: true } },
     { displayName: "Initiator Name", name: "initiatorName", type: "string", default: "", description: "For B2C, B2B, status, balance and reversal" },
     {
       displayName: "Security Credential", name: "securityCredential", type: "string", default: "",
-      description: "The initiator password encrypted with Safaricom's certificate (from the Daraja portal)", ...secret,
+      description: "The initiator password encrypted with Safaricom's certificate (from the Daraja portal)", typeOptions: { password: true },
     },
     {
       displayName: "Allow Live Money Movement", name: "allowLiveMoneyMovement", type: "boolean", default: false,
@@ -34,7 +33,7 @@ export class MpesaDarajaApi implements ICredentialType {
     },
     {
       displayName: "Approval Threshold (KES)", name: "approvalThreshold", type: "string", default: "",
-      description: "Used only when an M-Pesa Idempotency Store credential is attached to the node: payouts above this need Approved. Empty, or no store, means every payout needs Approved.",
+      description: "Used only when an Idempotency Store is set below and the node's Use Approval Threshold is on: payouts above this need Approved. Otherwise every payout needs Approved.",
     },
     {
       displayName: "Daily Budget (KES)", name: "dailyBudget", type: "string", default: "",
@@ -43,6 +42,14 @@ export class MpesaDarajaApi implements ICredentialType {
     {
       displayName: "Monthly Budget (KES)", name: "monthlyBudget", type: "string", default: "",
       description: "Whole shillings of B2C, B2B and tax payouts per EAT month. Going over needs Approved. Empty means no limit. Counts payouts saved by earlier executions; parallel executions each hold a copy and can go over (see README Limits).",
+    },
+    {
+      displayName: "Idempotency Store URL", name: "idempotencyStoreUrl", type: "string", default: "", placeholder: "https://example.upstash.io",
+      description: "Optional. HTTPS URL of a Redis REST API that accepts a JSON command array, such as Upstash. Each payment claims its idempotency key there before it is sent.",
+    },
+    {
+      displayName: "Idempotency Store Token", name: "idempotencyStoreToken", type: "string", default: "",
+      description: "Token for the Idempotency Store URL", typeOptions: { password: true },
     },
   ];
 

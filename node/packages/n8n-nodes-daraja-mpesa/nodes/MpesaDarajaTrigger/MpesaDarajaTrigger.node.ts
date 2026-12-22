@@ -1,3 +1,4 @@
+import { NodeConnectionTypes } from "n8n-workflow";
 import type {
   IDataObject, INodeType, INodeTypeDescription, IWebhookFunctions, IWebhookResponseData,
 } from "n8n-workflow";
@@ -9,13 +10,14 @@ export class MpesaDarajaTrigger implements INodeType {
   description: INodeTypeDescription = {
     displayName: "M-Pesa Trigger",
     name: "mpesaDarajaTrigger",
-    icon: "file:mpesa.svg",
+    icon: "file:../../icons/mpesa.svg",
     group: ["trigger"],
     version: 1,
+    subtitle: '={{$parameter["onlySuccess"] ? "successful results only" : "all results"}}',
     description: "Starts the workflow when Daraja posts a callback: STK results, B2C/B2B results, C2B payments, status, balance",
     defaults: { name: "M-Pesa Trigger" },
     inputs: [],
-    outputs: ["main"],
+    outputs: [NodeConnectionTypes.Main],
     credentials: [{ name: "mpesaDarajaApi", required: true }],
     webhooks: [{ name: "default", httpMethod: "POST", responseMode: "onReceived", path: "callback" }],
     properties: [
@@ -29,6 +31,12 @@ export class MpesaDarajaTrigger implements INodeType {
         description: "Whether to start the workflow only for successful results (failed and timed-out callbacks are still stored)",
       },
     ],
+  };
+
+  // Nothing to register: Daraja has no API to list or remove callback URLs. Each request carries its own
+  // URL, and C2B URLs are registered separately.
+  webhookMethods = {
+    default: { checkExists: async () => true, create: async () => true, delete: async () => true },
   };
 
   async webhook(this: IWebhookFunctions): Promise<IWebhookResponseData> {
