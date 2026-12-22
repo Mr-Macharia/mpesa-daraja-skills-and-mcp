@@ -321,13 +321,14 @@ test("redis store: an HTTP error or http:// URL refuses the send without echoing
 });
 
 test("redis store: half-set fields, or the separate 0.2.0 credential, refuse the send", async () => {
-  const { http } = fakeRedis();
+  const { http, sent } = fakeRedis();
   await assert.rejects(run(ctx({ params: b2c, redis: { ...REDIS, idempotencyStoreToken: "" }, http })), /token is missing/);
   await assert.rejects(run(ctx({ params: b2c, redis: { ...REDIS, idempotencyStoreUrl: "" }, http })), /https:\/\//);
   await assert.rejects(run(ctx({ params: b2c, oldRedis: true, http })), /store moved.*Nothing was sent/);
-  assert.equal(calls.length, 0);
+  assert.equal(calls.length + sent.length, 0);
   const [[ok]] = await run(ctx({ params: b2c, redis: REDIS, oldRedis: true, http })); // moved, old reference still saved
   assert.equal(ok.json.status, "ACCEPTED");
+  assert.deepEqual(sent.map((o) => o.body), [["SET", "mpesa:sandbox:174379:r-1#1", "1", "NX"]]);
 });
 
 test("n8n finds the icon file from every built node and credential", () => {
