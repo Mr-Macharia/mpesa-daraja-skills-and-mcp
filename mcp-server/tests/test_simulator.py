@@ -3,6 +3,7 @@ import base64
 import json
 import random
 import re
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -664,22 +665,29 @@ def test_pull_runs_alongside_transfers():
     body = {"ShortCode": "600000", "CommandID": "CustomerPayBillOnline", "Amount": 1, "Msisdn": PHONE}
 
     def pay():
-        for _ in range(500):
-            w.c2b_simulate(body)
-        stop.set()
+        try:
+            for _ in range(500):
+                w.c2b_simulate(body)
+        finally:
+            stop.set()
 
     def pull():
-        while not stop.is_set():
+        while not stop.wait(0.0001):  # without a pause, pay() can starve for minutes
             try:
                 w.pull({"ShortCode": "600000", "StartDate": "2000-01-01 00:00:00", "EndDate": "2100-01-01 00:00:00", "OffSetValue": "0"})
             except RuntimeError as exc:
                 errors.append(exc)
 
     threads = [threading.Thread(target=pay), threading.Thread(target=pull)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)  # at the default 5 ms, the two rarely overlap
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
     rows = w.pull({"ShortCode": "600000", "StartDate": "2000-01-01 00:00:00", "EndDate": "2100-01-01 00:00:00", "OffSetValue": "0"})
     assert not errors and len(rows["Response"][0]) == 500
 
