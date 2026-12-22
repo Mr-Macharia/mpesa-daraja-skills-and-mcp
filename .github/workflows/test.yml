@@ -15,6 +15,7 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -25,6 +26,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +42,7 @@ jobs:
   frameworks:
     # The agent-framework adapters are heavy installs, so they run once, not across the matrix.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -50,6 +53,7 @@ jobs:
 
   node:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -75,6 +79,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -89,6 +94,18 @@ jobs:
           from mpesa_mcp import server
           print(len(asyncio.run(server.server.list_tools())), 'tools')"
 
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t mpesa-daraja mcp-server
+      - name: Container starts and answers its health check
+        run: |
+          docker run -d --name mpesa -p 127.0.0.1:8000:8000 -e DARAJA_MCP_TOKEN="$(openssl rand -hex 32)" mpesa-daraja
+          curl -sf --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/healthz ||
+            { docker logs mpesa; exit 1; }
+
   install:
     # Runs the one-line installers on fresh machines without uv.
     strategy:
@@ -96,6 +113,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - if: runner.os != 'Windows'

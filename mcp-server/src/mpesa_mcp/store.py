@@ -104,6 +104,22 @@ class RequestRecord:
     amount: int | None = None
 
 
+def _enable_wal(db: sqlite3.Connection, timeout: float = 10) -> None:
+    """Switch to WAL, retrying while another process creates the same database.
+
+    SQLite can answer "database is locked" here at once, without waiting for connect()'s timeout.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.02)
+
+
 class Store:
     def __init__(self, path: str | Path):
         if str(path) != ":memory:":
@@ -112,13 +128,17 @@ class Store:
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         # isolation_level=None: transactions are explicit, so reserve() can use BEGIN IMMEDIATE.
         self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=10, isolation_level=None)
-        self._db.execute("PRAGMA journal_mode=WAL")
+        _enable_wal(self._db)
         self._db.executescript(_SCHEMA)
-        have = {row[1] for row in self._db.execute("PRAGMA table_info(requests)")}
-        for name, sql_type in _LEDGER_COLUMNS:  # databases created before the ledger
-            if name not in have:
-                self._db.execute(f"ALTER TABLE requests ADD COLUMN {name} {sql_type}")
         self._lock = threading.Lock()
+        if self._missing_columns():  # a database created before the ledger
+            with self._tx():  # check again under the write lock: another process may have added them
+                for name, sql_type in self._missing_columns():
+                    self._db.execute(f"ALTER TABLE requests ADD COLUMN {name} {sql_type}")
+
+    def _missing_columns(self) -> list[tuple[str, str]]:
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(requests)")}
+        return [column for column in _LEDGER_COLUMNS if column[0] not in have]
 
     @contextmanager
     def _tx(self) -> Iterator[None]:

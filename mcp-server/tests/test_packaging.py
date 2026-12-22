@@ -28,6 +28,11 @@ def test_versions_and_names_agree():
     assert PYPROJECT["name"] in PYPROJECT["scripts"], "uvx runs the script named like the package"
 
 
+def test_citation_version_agrees():
+    citation = (HERE.parent / "CITATION.cff").read_text()
+    assert re.search(r'^version: "(.+)"', citation, re.M).group(1) == PYPROJECT["version"]
+
+
 def test_readme_has_registry_ownership_marker():
     # The registry verifies PyPI ownership by finding `mcp-name: <name>` in the package README.
     readme = (HERE / PYPROJECT["readme"]).read_text()
