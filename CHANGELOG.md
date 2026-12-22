@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Two processes opening a new state database at the same moment (for example, the MCP server and the CLI on first use) could fail with `database is locked`. The second one now waits. Nothing was sent when this happened.
+
 ## [0.1.7] - 2026-12-21
 
 ### Added

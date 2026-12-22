@@ -838,11 +838,26 @@ def test_old_database_gains_ledger_columns(tmp_path):
     assert {r["key"]: r["client"] for r in st.list_requests()}["c"] == "bob"
 
 
+def test_store_open_waits_for_another_process_creating_it(tmp_path):
+    import sqlite3
+    import threading
+
+    path = tmp_path / "new.db"
+    other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.2, other.execute, ("COMMIT",))
+    release.start()
+    st = Store(path)
+    release.join()
+    other.close()
+    assert st.reserve("k", "b2c", 100) is None
+
+
 def test_budget_race_lets_one_reserve_through(tmp_path):
     import threading
 
     path = tmp_path / "race.db"
-    wins, start = [], threading.Barrier(8)
+    wins, start = [], threading.Barrier(8, timeout=30)  # a thread that dies must not hang the rest
 
     def go(i):
         st = Store(path)  # one connection each, like separate processes
