@@ -34,7 +34,12 @@ On older self-hosted n8n versions, set `N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=
 
 Optional, for payouts that may run in parallel or must survive a crash. On the **M-Pesa Daraja API** credential, set **Idempotency Store URL** and **Idempotency Store Token** to the HTTPS REST URL and token of a Redis REST API that takes a JSON command array (for example, an Upstash database). Every M-Pesa Daraja node using that credential then uses the store.
 
-**Upgrading from 0.2.0:** the store had its own credential there. Copy its URL and token into the M-Pesa Daraja API credential. Until you do, nodes that had it attached refuse to run and send nothing.
+**Upgrading from 0.2.0:** the store had its own credential there. Copy its URL and token into the M-Pesa Daraja API credential. Until you do, nodes that had it attached refuse to run and send nothing. The store now applies to every node using that credential, so before you copy it:
+
+- **Use the same store as before.** Keys already claimed there stay claimed. In a different or empty store, a payout that was already sent can be sent again.
+- **Check Approval Threshold (KES).** If it is set, nodes that had no store stop needing **Approved** for payouts up to that amount.
+
+If your nodes used different stores, or some must keep needing **Approved** for every payout, give them separate M-Pesa Daraja API credentials.
 
 Before each send, the node claims `mpesa:<environment>:<shortcode>:<idempotency key>#<attempt>` with `SET ... NX`. Only one execution can win a claim, so parallel executions and a rerun after a crash cannot send the same key twice; the loser returns `UNKNOWN` and sends nothing (check the status, then reuse the same key). A FAILED payout re-sent with the same key claims the next attempt. If the store cannot be reached, nothing is sent. Claim keys never expire: keep them, since they are the record of what was sent.
 
