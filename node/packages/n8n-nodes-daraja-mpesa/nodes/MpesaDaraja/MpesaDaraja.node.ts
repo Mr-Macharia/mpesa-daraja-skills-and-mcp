@@ -67,7 +67,12 @@ const properties: INodeProperties[] = [
   },
   {
     displayName: "Approved", name: "approved", type: "boolean", default: false,
-    description: "Whether a human approved this payout. Every B2C, B2B and reversal needs it (with an idempotency store set, only those above the Approval Threshold); set it from an approval step, never from an AI agent.",
+    description: "Whether a human approved this payout. Every B2C, B2B and reversal needs it, unless Use Approval Threshold is on; set it from an approval step, never from an AI agent.",
+    ...show(...PAYOUTS),
+  },
+  {
+    displayName: "Use Approval Threshold", name: "useApprovalThreshold", type: "boolean", default: false,
+    description: "Whether payouts up to the credential's Approval Threshold may run without Approved. Works only when the credential has an idempotency store. Never let an AI agent set it.",
     ...show(...PAYOUTS),
   },
 ];
@@ -113,8 +118,10 @@ export class MpesaDaraja implements INodeType {
       const p = <T = string>(name: string, fallback?: T) => this.getNodeParameter(name, i, fallback) as T;
       const op = p("operation");
       const optional = (name: string) => p(name, "").trim() || undefined;
+      // Per node, because the credential's store and threshold are shared by every node that uses it.
+      const useThreshold = external && PAYOUTS.includes(op) && p<boolean>("useApprovalThreshold", false) === true;
       try {
-        const daraja = await client(creds, store, PAYOUTS.includes(op) && p("approved", false), external);
+        const daraja = await client(creds, store, PAYOUTS.includes(op) && p("approved", false), useThreshold);
         const url = CALLBACK.includes(op) ? p("callbackUrl").trim() : "";
         const urls = { resultUrl: url, timeoutUrl: url && `${url}${url.includes("?") ? "&" : "?"}timeout=1` };
         const stk = () => ({
@@ -151,7 +158,7 @@ export class MpesaDaraja implements INodeType {
       } catch (exc) {
         let message = exc instanceof Error ? exc.message : String(exc);
         if (message.startsWith("Payout not approved")) {
-          message += external
+          message += useThreshold
             ? " Payouts above the Approval Threshold need a human approval step that sets Approved (see the README)."
             : " Every payout needs a human approval step that sets Approved (see the README).";
         }

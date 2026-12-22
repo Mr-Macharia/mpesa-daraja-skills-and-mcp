@@ -127,8 +127,8 @@ export function redisClaim(http: (o: IHttpRequestOptions) => Promise<any>, creds
   };
 }
 
-/** external: an idempotency store is set, so a crash or parallel run cannot pay twice and the threshold applies. */
-export async function client(creds: IDataObject, store: Store, approved = false, external = false): Promise<Daraja> {
+/** useThreshold: only with an idempotency store, so a crash or parallel run cannot pay twice, and only where the node opts in. */
+export async function client(creds: IDataObject, store: Store, approved = false, useThreshold = false): Promise<Daraja> {
   const { Daraja } = await lib();
   const text = (k: string) => (typeof creds[k] === "string" && (creds[k] as string).trim()) || undefined;
   const kes = (k: string, label: string) => {
@@ -146,9 +146,9 @@ export async function client(creds: IDataObject, store: Store, approved = false,
     securityCredential: text("securityCredential"),
     allowLiveMoneyMovement: creds.allowLiveMoneyMovement === true,
     readOnly: creds.readOnly === true,
-    // Without an external store every payout needs Approved: static data is saved only when an execution
+    // Otherwise every payout needs Approved. Without a store that is because static data is saved only when an execution
     // ends, so a crash after a send loses the reservation and an automatic rerun could pay twice.
-    approvalThreshold: external ? kes("approvalThreshold", "Approval Threshold") ?? 0 : 0,
+    approvalThreshold: useThreshold ? kes("approvalThreshold", "Approval Threshold") ?? 0 : 0,
     allowedRecipients: text("allowedRecipients")?.split(","),
     // Over budget is approved the same way, by the Approved field.
     dailyBudget: kes("dailyBudget", "Daily Budget"),

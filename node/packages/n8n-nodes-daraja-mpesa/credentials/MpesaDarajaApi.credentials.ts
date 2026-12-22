@@ -33,7 +33,7 @@ export class MpesaDarajaApi implements ICredentialType {
     },
     {
       displayName: "Approval Threshold (KES)", name: "approvalThreshold", type: "string", default: "",
-      description: "Used only when an Idempotency Store is set below: payouts above this need Approved. Empty, or no store, means every payout needs Approved.",
+      description: "Used only when an Idempotency Store is set below and the node's Use Approval Threshold is on: payouts above this need Approved. Otherwise every payout needs Approved.",
     },
     {
       displayName: "Daily Budget (KES)", name: "dailyBudget", type: "string", default: "",

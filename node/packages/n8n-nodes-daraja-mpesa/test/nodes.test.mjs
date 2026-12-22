@@ -340,11 +340,16 @@ test("n8n finds the icon file from every built node and credential", () => {
   }
 });
 
-test("approval threshold applies only with a store attached", async () => {
+test("approval threshold applies only with a store set and the node opted in", async () => {
   const creds = { ...CREDS, approvalThreshold: "1000" };
-  const small = { ...b2c, amount: 10, approved: false };
+  const small = { ...b2c, amount: 10, approved: false, useApprovalThreshold: true };
   await assert.rejects(run(ctx({ params: small, creds })), /Every payout needs/);
   const r = fakeRedis();
+  // Another node on the same credential, with the field off or missing, still needs Approved for every payout.
+  for (const useApprovalThreshold of [false, undefined, "true"]) {
+    await assert.rejects(run(ctx({ params: { ...small, useApprovalThreshold }, creds, redis: REDIS, http: r.http })), /Every payout needs/);
+  }
+  assert.equal(calls.some((c) => c.path.includes("b2c")) || r.sent.length > 0, false);
   const [[ok]] = await run(ctx({ params: small, creds, redis: REDIS, http: r.http }));
   assert.equal(ok.json.status, "ACCEPTED");
   await assert.rejects(run(ctx({ params: { ...small, amount: 5000, idempotencyKey: "r-2" }, creds, redis: REDIS, http: r.http })),

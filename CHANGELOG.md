@@ -6,7 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- **n8n (`0.3.0`):** the idempotency store's URL and token are now fields on the **M-Pesa Daraja API** credential, because n8n allows one credential per node. **Breaking:** if you attached the separate **M-Pesa Idempotency Store (Redis REST)** credential from `0.2.0`, copy its URL and token across. Until then those nodes refuse to run and send nothing. The store and **Approval Threshold (KES)** now apply to every node using that credential, so read the package README's upgrade note first. The package no longer exports `MpesaIdempotencyRedis`.
+- **n8n (`0.3.0`):** the idempotency store's URL and token are now fields on the **M-Pesa Daraja API** credential, because n8n allows one credential per node. **Breaking:** if you attached the separate **M-Pesa Idempotency Store (Redis REST)** credential from `0.2.0`, copy its URL and token across. Until then those nodes refuse to run and send nothing. The store now applies to every node using that credential, so read the package README's upgrade note first. The package no longer exports `MpesaIdempotencyRedis`.
+- **n8n (`0.3.0`):** **Approval Threshold (KES)** now applies only in nodes that turn on the new **Use Approval Threshold** field. **Breaking:** it is off by default, so every payout needs **Approved** until you turn it on.
 
 ### Fixed
 
