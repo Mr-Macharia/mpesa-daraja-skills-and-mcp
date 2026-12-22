@@ -4,8 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **n8n (`0.3.0`):** the idempotency store's URL and token are now fields on the **M-Pesa Daraja API** credential, because n8n allows one credential per node. **Breaking:** if you attached the separate **M-Pesa Idempotency Store (Redis REST)** credential from `0.2.0`, copy its URL and token across. Until then those nodes refuse to run and send nothing.
+
 ### Fixed
 
+- **n8n (`0.3.0`):** the package's source now passes n8n's community-package scan, which `0.2.0` failed after publishing. CI runs the same source check on every pull request.
 - Two processes opening a new state database, or upgrading an old one, at the same moment (for example, the MCP server and the CLI) could fail with `database is locked` or `duplicate column name`. The second one now waits. Nothing was sent when this happened.
 
 ## [0.1.7] - 2026-12-21

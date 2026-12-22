@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-daraja-mpesa",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "n8n community nodes for Safaricom's M-Pesa Daraja API, usable in workflows and AI agents: STK Push, B2C, B2B, status, balance and reversal, plus an M-Pesa Trigger for callbacks. Idempotent payouts with guardrails.",
   "author": {
     "name": "Gichogu Macharia",
@@ -18,7 +18,8 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json --noEmit && esbuild index.ts credentials/MpesaDarajaApi.credentials.ts credentials/MpesaIdempotencyRedis.credentials.ts nodes/MpesaDaraja/MpesaDaraja.node.ts nodes/MpesaDarajaTrigger/MpesaDarajaTrigger.node.ts nodes/shared.ts --bundle --platform=node --format=cjs --target=node20 --external:n8n-workflow --inject:n8n-globals.ts --alias:node:net=./n8n-net.ts --outbase=. --outdir=dist && node -e \"for (const d of ['MpesaDaraja','MpesaDarajaTrigger']) require('fs').copyFileSync('nodes/mpesa.svg', 'dist/nodes/'+d+'/mpesa.svg')\"",
+    "build": "tsc -p tsconfig.json --noEmit && esbuild index.ts credentials/MpesaDarajaApi.credentials.ts nodes/MpesaDaraja/MpesaDaraja.node.ts nodes/MpesaDarajaTrigger/MpesaDarajaTrigger.node.ts nodes/shared.ts --bundle --platform=node --format=cjs --target=node20 --external:n8n-workflow --inject:n8n-globals.ts --alias:node:net=./n8n-net.ts --outbase=. --outdir=dist && node -e \"require('fs').cpSync('icons', 'dist/icons', { recursive: true })\"",
+    "lint:n8n": "node scan-source.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test test/*.test.mjs",
     "prepublishOnly": "npm run build && npm test"
@@ -47,8 +48,7 @@
   "n8n": {
     "n8nNodesApiVersion": 1,
     "credentials": [
-      "dist/credentials/MpesaDarajaApi.credentials.js",
-      "dist/credentials/MpesaIdempotencyRedis.credentials.js"
+      "dist/credentials/MpesaDarajaApi.credentials.js"
     ],
     "nodes": [
       "dist/nodes/MpesaDaraja/MpesaDaraja.node.js",

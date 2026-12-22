@@ -110,25 +110,24 @@ export class StaticDataStore implements Store {
 }
 
 /** Claims key in the Redis REST store with SET NX. Errors name the store, never the token. */
-export function redisClaim(http: (o: IHttpRequestOptions) => Promise<any>, redis: IDataObject, prefix: string) {
-  const url = typeof redis.url === "string" ? redis.url.trim() : "";
+export function redisClaim(http: (o: IHttpRequestOptions) => Promise<any>, creds: IDataObject, prefix: string) {
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  const url = text(creds.idempotencyStoreUrl);
+  const token = text(creds.idempotencyStoreToken);
   if (!url.startsWith("https://")) throw new Error("Idempotency store REST URL must start with https://. Nothing was sent.");
+  if (!token) throw new Error("Idempotency store token is missing. Nothing was sent.");
   return async (key: string) => {
-    let res: any;
-    try {
-      res = await http({ method: "POST", url, json: true, headers: { Authorization: `Bearer ${redis.token}` },
-        body: ["SET", `${prefix}${key}`, "1", "NX"] });
-    } catch (exc) {
-      const code = (exc as { httpCode?: string; statusCode?: number })?.httpCode ?? (exc as { statusCode?: number })?.statusCode;
-      throw new Error(`Idempotency store error${code ? ` (HTTP ${code})` : ""}: could not claim '${key}'. Nothing was sent.`);
-    }
+    const res: any = await http({ method: "POST", url, json: true, headers: { Authorization: `Bearer ${token}` },
+      body: ["SET", `${prefix}${key}`, "1", "NX"] })
+      .catch((exc?: { httpCode?: string; statusCode?: number }) => ({ failed: true, code: exc?.httpCode ?? exc?.statusCode }));
+    if (res?.failed) throw new Error(`Idempotency store error${res.code ? ` (HTTP ${res.code})` : ""}: could not claim '${key}'. Nothing was sent.`);
     if (res?.result === "OK") return true;
     if (res && "result" in res && res.result === null) return false;
     throw new Error(`Idempotency store error: unexpected reply claiming '${key}'. Nothing was sent.`);
   };
 }
 
-/** external: an idempotency store is attached, so a crash or parallel run cannot pay twice and the threshold applies. */
+/** external: an idempotency store is set, so a crash or parallel run cannot pay twice and the threshold applies. */
 export async function client(creds: IDataObject, store: Store, approved = false, external = false): Promise<Daraja> {
   const { Daraja } = await lib();
   const text = (k: string) => (typeof creds[k] === "string" && (creds[k] as string).trim()) || undefined;

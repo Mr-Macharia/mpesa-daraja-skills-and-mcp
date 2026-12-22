@@ -69,6 +69,9 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: n8n source scan
+        # The release scan lints the published commit's TypeScript, after publishing. Catch it here first.
+        run: npm run lint:n8n -w n8n-nodes-daraja-mpesa
       - name: n8n community-package scan
         # Scans the packed tarball outside the workspace, as n8n sees it.
         run: |

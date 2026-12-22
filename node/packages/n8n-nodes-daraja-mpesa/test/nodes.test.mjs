@@ -31,16 +31,16 @@ beforeEach(() => {
   };
 });
 
-function ctx({ params, creds = CREDS, staticData = {}, items = 1, body, query = {}, redis, http }) {
+function ctx({ params, creds = CREDS, staticData = {}, items = 1, body, query = {}, redis, oldRedis, http }) {
   return {
     staticData,
-    getCredentials: async (name) => (name === "mpesaIdempotencyRedis" ? redis : creds),
+    getCredentials: async () => ({ ...creds, ...redis }),
     helpers: { httpRequest: http },
     getWorkflowStaticData: () => staticData,
     getInputData: () => Array.from({ length: items }, () => ({ json: {} })),
     getNodeParameter: (name, _i, fallback) => (name in params ? params[name] : fallback),
     getNode: () => ({ name: "M-Pesa Daraja", type: "mpesaDaraja", typeVersion: 1, parameters: {},
-      credentials: redis ? { mpesaIdempotencyRedis: { id: "1", name: "Redis" } } : undefined }),
+      credentials: oldRedis ? { mpesaIdempotencyRedis: { id: "1", name: "Redis" } } : undefined }),
     continueOnFail: () => params.continueOnFail === true,
     getBodyData: () => body,
     getQueryData: () => query,
@@ -273,7 +273,7 @@ function fakeRedis() {
   };
   return { keys, sent, http };
 }
-const REDIS = { url: "https://redis.example.com", token: "secret-token" };
+const REDIS = { idempotencyStoreUrl: "https://redis.example.com", idempotencyStoreToken: "secret-token" };
 
 test("store claim: two executions with separate static data send once", async () => {
   const { StaticDataStore } = require("../dist/nodes/shared.js");
@@ -308,7 +308,7 @@ test("redis store: parallel executions send once, and a lost-static-data rerun s
   assert.equal(calls.filter((c) => c.path.includes("b2c")).length, 1);
   assert.deepEqual(r.sent[0].body, ["SET", "mpesa:sandbox:174379:r-1#1", "1", "NX"]);
   assert.equal(r.sent[0].headers.Authorization, "Bearer secret-token");
-  assert.equal(r.sent[0].url, REDIS.url);
+  assert.equal(r.sent[0].url, REDIS.idempotencyStoreUrl);
 });
 
 test("redis store: an HTTP error or http:// URL refuses the send without echoing the token", async () => {
@@ -316,8 +316,27 @@ test("redis store: an HTTP error or http:// URL refuses the send without echoing
   const [[item]] = await run(ctx({ params: { ...b2c, continueOnFail: true }, redis: REDIS, http }));
   assert.match(item.json.error, /Idempotency store error \(HTTP 401\)/);
   assert.doesNotMatch(item.json.error, /secret-token/);
-  await assert.rejects(run(ctx({ params: b2c, redis: { ...REDIS, url: "http://redis.example.com" }, http })), /https:\/\//);
+  await assert.rejects(run(ctx({ params: b2c, redis: { ...REDIS, idempotencyStoreUrl: "http://redis.example.com" }, http })), /https:\/\//);
   assert.equal(calls.some((c) => c.path.includes("b2c")), false);
+});
+
+test("redis store: half-set fields, or the separate 0.2.0 credential, refuse the send", async () => {
+  const { http } = fakeRedis();
+  await assert.rejects(run(ctx({ params: b2c, redis: { ...REDIS, idempotencyStoreToken: "" }, http })), /token is missing/);
+  await assert.rejects(run(ctx({ params: b2c, redis: { ...REDIS, idempotencyStoreUrl: "" }, http })), /https:\/\//);
+  await assert.rejects(run(ctx({ params: b2c, oldRedis: true, http })), /store moved.*Nothing was sent/);
+  assert.equal(calls.length, 0);
+  const [[ok]] = await run(ctx({ params: b2c, redis: REDIS, oldRedis: true, http })); // moved, old reference still saved
+  assert.equal(ok.json.status, "ACCEPTED");
+});
+
+test("n8n finds the icon file from every built node and credential", () => {
+  const pkg = require("../package.json");
+  for (const f of [...pkg.n8n.nodes, ...pkg.n8n.credentials]) {
+    const [cls] = Object.values(require(`../${f}`));
+    const { icon } = new cls().description ?? new cls();
+    assert.ok(fs.existsSync(path.join(path.dirname(require.resolve(`../${f}`)), icon.replace("file:", ""))), `${f}: ${icon}`);
+  }
 });
 
 test("approval threshold applies only with a store attached", async () => {
