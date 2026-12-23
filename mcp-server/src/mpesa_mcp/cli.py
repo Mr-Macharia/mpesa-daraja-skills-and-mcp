@@ -46,6 +46,8 @@ def mask(value: str) -> str:
 
 def check_keys(env: str, key: str, secret: str) -> tuple[bool, str]:
     """Fetch one OAuth token. Returns (ok, human message); never prints the token."""
+    import httpx
+
     from .client import Config, DarajaClient
 
     async def run() -> int:
@@ -59,6 +61,8 @@ def check_keys(env: str, key: str, secret: str) -> tuple[bool, str]:
     try:
         expires = asyncio.run(run())
         return True, f"credentials work ({env}; token valid for {expires // 60} min)"
+    except httpx.HTTPError as exc:  # no answer, so this says nothing about the keys
+        return False, f"could not reach Daraja ({env}), keys not checked: {exc or type(exc).__name__}"
     except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
         return False, f"credentials rejected: {exc}"
 

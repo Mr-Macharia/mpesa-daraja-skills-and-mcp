@@ -519,6 +519,7 @@ async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
         # release the key for a retry.
         if getattr(exc, "not_sent", False) or isinstance(exc, httpx.UnsupportedProtocol | httpx.InvalidURL):
             st.save_request(key, kind, FAILED, {"error": str(exc), "_ids": extra_ids or {}}, extra)
+            exc.request_not_sent = True  # type: ignore[attr-defined]  # unlike not_sent, never set by a query
             raise
         if not isinstance(exc, DarajaError):
             # No answer: it may or may not have been processed.
@@ -1033,8 +1034,11 @@ async def stk_push_and_wait(
         if found and not pending_verification(found):
             break
         if time.monotonic() >= next_query:
-            if (await _stk_query_once(checkout))[0]:
-                break
+            try:
+                if (await _stk_query_once(checkout))[0]:
+                    break
+            except httpx.HTTPError as exc:  # the push was accepted: a network blip must not end the wait
+                log.warning("STK Query for %s failed, will ask again: %s", checkout, exc or type(exc).__name__)
             next_query = time.monotonic() + STK_QUERY_EVERY_S
         await asyncio.sleep(STK_POLL_S)
     rec = st.get_request(sent.idempotency_key or checkout)

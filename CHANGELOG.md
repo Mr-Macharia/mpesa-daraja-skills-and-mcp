@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Two processes opening a new state database, or upgrading an old one, at the same moment (for example, the MCP server and the CLI) could fail with `database is locked` or `duplicate column name`. The second one now waits. Nothing was sent when this happened.
+- `mpesa` commands no longer print a traceback when Daraja or the local simulator can't be reached. They say what could not be reached and, when it is certain, that the request was not sent.
+- Waiting for an STK Push no longer stops when a status check hits a network error after Daraja accepted the push. It keeps asking until the timeout.
+- The key check no longer says `credentials rejected` when it could not reach Daraja.
 
 ## [n8n-nodes-daraja-mpesa 0.2.1] - 2026-12-23
 
