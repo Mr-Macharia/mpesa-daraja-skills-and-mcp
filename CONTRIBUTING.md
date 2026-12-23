@@ -191,6 +191,7 @@ A maintainer ([CODEOWNERS](.github/CODEOWNERS)) aims to give a first review with
 1. Move the **Unreleased** changelog entries under a new version heading.
 2. Bump `version` in `mcp-server/pyproject.toml`, both fields in `mcp-server/server.json`, and the version in `.claude-plugin/marketplace.json` (twice) and `.claude-plugin/plugin.json`, `version` in `CITATION.cff`, and `metadata.kit-version` in every `skills/*/SKILL.md`. Tests check they all match. Also update `date-released` in `CITATION.cff`, which no test checks.
    - The Node packages have their own versions. If one changed, bump `version` in its `node/packages/*/package.json` and run `npm install` in `node/`. The release publishes only versions that aren't on npm yet.
+   - To release only Node packages, skip the Python bump and the tag: merge, then run `gh workflow run release.yml --ref main`.
 3. Merge, then tag the merge commit on `main`: `git tag v<version> && git push origin v<version>`. The `release` workflow tests, then publishes to PyPI and the MCP Registry.
 4. Create the GitHub release for the tag, with the changelog entries as notes.
 
