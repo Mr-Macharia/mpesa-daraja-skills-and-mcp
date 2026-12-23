@@ -65,7 +65,8 @@ def test_simulator_url_must_be_loopback(monkeypatch):
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:abc", "http://127.0.0.1:99999", "http://[::1", "127.0.0.1:8790",
-                                 "ftp://127.0.0.1:8790", "http://127.0.0.1:8790/\x01", "http://bob:hunter2@127.0.0.1:8790"])
+                                 "ftp://127.0.0.1:8790", "http://127.0.0.1:8790/\x01", "http://bob:hunter2@127.0.0.1:8790",
+                                 "http://127.0.0.1:8790?t=hunter2", "http://127.0.0.1:8790#hunter2"])
 def test_bad_simulator_url_is_refused_without_echoing_it(url, monkeypatch):
     monkeypatch.setenv("DARAJA_SIMULATOR_URL", url)
     with pytest.raises(ValueError, match="DARAJA_SIMULATOR_URL must be") as err:

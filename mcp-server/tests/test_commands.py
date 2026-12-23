@@ -448,10 +448,10 @@ def test_busy_daraja_while_waiting_keeps_waiting(isolated, monkeypatch, status):
     push = isolated.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
     paid = httpx.Response(200, json={"ResponseCode": "0", "ResultCode": "0", "ResultDesc": "ok"})
     busy = httpx.Response(status, json={"errorCode": "500.003.02", "errorMessage": "System is busy"})
-    isolated.post("/mpesa/stkpushquery/v1/query").mock(side_effect=[busy, paid])
+    query = isolated.post("/mpesa/stkpushquery/v1/query").mock(side_effect=[busy, paid])
     res = run("pay", "stk", "0712345678", "10", "--json")
     assert res.exit_code == 0, (res.output, res.exception)
-    assert json.loads(res.output)["status"] == "SUCCESS" and push.call_count == 1
+    assert json.loads(res.output)["status"] == "SUCCESS" and push.call_count == 1 and query.call_count == 2
 
 
 def test_rejected_query_still_ends_the_wait(isolated):

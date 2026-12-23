@@ -105,12 +105,22 @@ test("a callback moves the request to SUCCESS with the receipt", async () => {
 test("stkPushAndWait keeps waiting through network errors, 429 and 5xx", async () => {
   const f = fake({
     "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK],
-    "/mpesa/stkpushquery/v1/query": [() => [0, fetchFailed("ECONNRESET")], () => [429, {}], () => [503, {}],
+    "/mpesa/stkpushquery/v1/query": [() => [0, fetchFailed("ECONNRESET")], () => [0, new TypeError("terminated")],
+      () => [0, new DOMException("timed out", "TimeoutError")], () => [429, {}], () => [503, {}],
       () => [200, { ResponseCode: "0", ResultCode: "0", ResultDesc: "ok" }]],
   });
   const out = await client(f).stkPushAndWait({ phone: "0712345678", amount: 1, accountReference: "a" });
   assert.equal(out.status, "SUCCESS");
   assert.equal(f.of("/mpesa/stkpush/v1/processrequest").length, 1);
+  assert.equal(f.of("/mpesa/stkpushquery/v1/query").length, 6);
+});
+
+test("stkPushAndWait does not hide a code bug as a network error", async () => {
+  const f = fake({
+    "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK],
+    "/mpesa/stkpushquery/v1/query": () => [0, new TypeError("Cannot read properties of null")],
+  });
+  await assert.rejects(client(f).stkPushAndWait({ phone: "0712345678", amount: 1, accountReference: "a", timeoutS: 10 }), /Cannot read/);
 });
 
 test("stkPushAndWait stops when Daraja rejects the query", async () => {
@@ -297,7 +307,7 @@ for (const c of IDEM.before_send) {
 test("a payment connection lost after opening stays UNKNOWN", async () => {
   const store = new MemoryStore();
   const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [0, fetchFailed("ECONNRESET")] });
-  await assert.rejects(client(f, { store }).b2cPayment(PAYOUT), /outcome UNKNOWN/);
+  await assert.rejects(client(f, { store }).b2cPayment(PAYOUT), /sandbox\.safaricom\.co\.ke, outcome UNKNOWN/);
   assert.equal((await store.getRequest("k"))!.status, "UNKNOWN");
 });
 

@@ -28,8 +28,9 @@ function notSent<E>(exc: E): E {
   return exc;
 }
 
-/** What fetch throws when it gets no answer: TypeError, or TimeoutError from AbortSignal.timeout. */
-const isNetworkError = (exc: unknown) => exc instanceof TypeError || (exc as Error)?.name === "TimeoutError";
+/** No full answer from fetch: could not connect, reply cut off, or AbortSignal.timeout. Any other TypeError is a bug. */
+const isNetworkError = (exc: unknown) => (exc as Error)?.name === "TimeoutError" ||
+  (exc instanceof TypeError && /^(fetch failed|terminated)$/.test(exc.message));
 
 /** fetch's cause codes for a connection that never opened: no request bytes left. */
 const NEVER_CONNECTED = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"];
@@ -484,7 +485,7 @@ export class Daraja {
       }
       // No answer: it may or may not have been processed.
       await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc) }, ids: extra });
-      throw new Error(`Network error, outcome UNKNOWN for '${key}': check before retrying (${exc})`);
+      throw new Error(`Network error from ${this.baseUrl}, outcome UNKNOWN for '${key}': check before retrying (${exc})`);
     }
     const ids = { ...idsFrom(resp), ...extraIds };
     const status = ackStatus(resp);

@@ -42,7 +42,7 @@ def _is_simulator_url(url: str) -> bool:
         parts.port  # noqa: B018 - raises ValueError when it is not a valid port
     except (ValueError, httpx.InvalidURL):
         return False
-    return (parts.scheme in ("http", "https") and "@" not in parts.netloc
+    return (parts.scheme in ("http", "https") and "@" not in parts.netloc and "?" not in url and "#" not in url
             and parts.hostname in ("127.0.0.1", "localhost", "::1"))
 
 
@@ -70,7 +70,7 @@ class Config:
             # while every result says SIMULATED.
             if not _is_simulator_url(self.base_url):  # never echo it: it may hold a password
                 raise ValueError("DARAJA_SIMULATOR_URL must be a loopback address (127.0.0.1, localhost) like "
-                                 "http://127.0.0.1:8790, with no username or password.")
+                                 "http://127.0.0.1:8790, with no username, password, query or fragment.")
 
     @classmethod
     def from_env(cls) -> Config:

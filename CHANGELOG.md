@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Waiting for an STK Push (Python, Node and n8n) also continues when a status check gets HTTP 429 or a 5xx reply. In Node and n8n, a network error during a status check no longer ends the wait either.
 - A payment whose connection was refused, or whose host name could not be found, is now stored as `FAILED` instead of `UNKNOWN` (Python, Node and n8n), because nothing was sent. The same key can be used again. A connection lost after opening, or a connection timeout, is still `UNKNOWN`.
 - The error for a payment connection lost partway now names the URL. It still says to query before retrying.
-- `DARAJA_SIMULATOR_URL` is checked when it is read. A malformed URL, or one with a username or password, gives a clear error that does not repeat the URL.
+- `DARAJA_SIMULATOR_URL` is checked when it is read. A malformed URL, or one with a username, password, query or fragment, gives a clear error that does not repeat the URL.
 
 ### Changed
 
