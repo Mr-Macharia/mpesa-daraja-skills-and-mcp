@@ -15,9 +15,12 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from . import settings
+
+if TYPE_CHECKING:
+    from .client import Config
 
 SERVER_NAME = "mpesa"
 SANDBOX_SHORTCODE = "174379"
@@ -44,14 +47,29 @@ def mask(value: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def network_message(config: Config, exc: Exception) -> str:
+    """Say what could not be reached and, only when it is certain, that the request never left."""
+    message = f"Could not reach {config.base_url} ({str(exc) or type(exc).__name__})."
+    if getattr(exc, "request_not_sent", False):
+        message += " This request was not sent, so it is safe to run the command again."
+    if config.env == "simulator":
+        return message + " Is the simulator running? Start it with `mpesa mock` in another terminal."
+    return message + " Check your internet connection, VPN, proxy or firewall."
+
+
 def check_keys(env: str, key: str, secret: str) -> tuple[bool, str]:
     """Fetch one OAuth token. Returns (ok, human message); never prints the token."""
     import httpx
 
     from .client import Config, DarajaClient
 
+    try:
+        config = Config(env=env, consumer_key=key, consumer_secret=secret)
+    except ValueError as exc:  # a bad setting, not bad keys
+        return False, str(exc)
+
     async def run() -> int:
-        client = DarajaClient(Config(env=env, consumer_key=key, consumer_secret=secret))
+        client = DarajaClient(config)
         try:
             await client.token(force=True)
             return client.token_expires_in()
@@ -62,7 +80,7 @@ def check_keys(env: str, key: str, secret: str) -> tuple[bool, str]:
         expires = asyncio.run(run())
         return True, f"credentials work ({env}; token valid for {expires // 60} min)"
     except httpx.HTTPError as exc:  # no answer, so this says nothing about the keys
-        return False, f"could not reach Daraja ({env}), keys not checked: {exc or type(exc).__name__}"
+        return False, f"keys not checked. {network_message(config, exc)}"
     except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
         return False, f"credentials rejected: {exc}"
 

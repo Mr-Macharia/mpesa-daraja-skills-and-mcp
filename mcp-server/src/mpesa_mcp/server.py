@@ -515,7 +515,7 @@ async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
     try:
         resp = await send()
     except BaseException as exc:
-        # Nothing reached Daraja (local validation, token, or a URL httpx refuses before connecting):
+        # Nothing reached Daraja (local validation, token, a refused connection, or a URL httpx won't use):
         # release the key for a retry.
         if getattr(exc, "not_sent", False) or isinstance(exc, httpx.UnsupportedProtocol | httpx.InvalidURL):
             st.save_request(key, kind, FAILED, {"error": str(exc), "_ids": extra_ids or {}}, extra)
@@ -526,7 +526,8 @@ async def _send_once(kind: str, key: str, send: Callable[[], Awaitable[Any]],
             st.save_request(key, kind, UNKNOWN, {"error": str(exc)}, extra)
             if isinstance(exc, httpx.HTTPError):
                 raise RuntimeError(
-                    f"Network error, outcome UNKNOWN for '{key}': query before retrying ({exc})") from exc
+                    f"Network error from {client().config.base_url}, outcome UNKNOWN for '{key}': "
+                    f"query before retrying ({str(exc) or type(exc).__name__})") from exc
             raise
         if exc.status >= 500 and not (isinstance(exc.body, dict) and isinstance(exc.body.get("errorCode"), str)):
             # A gateway error with no Daraja errorCode: the request may still have been processed.
@@ -1037,8 +1038,11 @@ async def stk_push_and_wait(
             try:
                 if (await _stk_query_once(checkout))[0]:
                     break
-            except httpx.HTTPError as exc:  # the push was accepted: a network blip must not end the wait
-                log.warning("STK Query for %s failed, will ask again: %s", checkout, exc or type(exc).__name__)
+            except (httpx.HTTPError, DarajaError) as exc:
+                # The push was accepted: a network blip or a busy Daraja must not end the wait.
+                if isinstance(exc, DarajaError) and exc.status != 429 and exc.status < 500:
+                    raise
+                log.warning("STK Query for %s failed, will ask again: %s", checkout, str(exc) or type(exc).__name__)
             next_query = time.monotonic() + STK_QUERY_EVERY_S
         await asyncio.sleep(STK_POLL_S)
     rec = st.get_request(sent.idempotency_key or checkout)

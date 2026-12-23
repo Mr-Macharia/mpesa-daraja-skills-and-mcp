@@ -426,6 +426,41 @@ def test_unreachable_simulator_suggests_mpesa_mock(isolated, monkeypatch):
     assert res.exit_code == 1 and "mpesa mock" in json.loads(res.output)["error"]
 
 
+def test_refused_payment_connection_is_reported_as_not_sent(isolated):
+    push = isolated.post("/mpesa/stkpush/v1/processrequest").mock(side_effect=httpx.ConnectError("refused"))
+    res = run("pay", "stk", "0712345678", "10", "--key", "order-2", "--json")
+    assert res.exit_code == 1 and "was not sent" in json.loads(res.output)["error"]
+    assert push.call_count == 1 and server.state().get_request("order-2").status == "FAILED"
+
+
+def test_lost_payment_connection_names_the_url_and_stays_unknown(isolated):
+    isolated.post("/mpesa/stkpush/v1/processrequest").mock(side_effect=httpx.ReadTimeout(""))
+    res = run("pay", "stk", "0712345678", "10", "--key", "order-3", "--json")
+    message = json.loads(res.output)["error"]
+    assert res.exit_code == 1 and "https://sandbox.safaricom.co.ke" in message and "ReadTimeout" in message
+    assert "outcome UNKNOWN" in message and "query before retrying" in message and "not sent" not in message
+    assert server.state().get_request("order-3").status == "UNKNOWN"
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_busy_daraja_while_waiting_keeps_waiting(isolated, monkeypatch, status):
+    monkeypatch.setattr(server, "STK_QUERY_EVERY_S", 0.02)
+    push = isolated.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    paid = httpx.Response(200, json={"ResponseCode": "0", "ResultCode": "0", "ResultDesc": "ok"})
+    busy = httpx.Response(status, json={"errorCode": "500.003.02", "errorMessage": "System is busy"})
+    isolated.post("/mpesa/stkpushquery/v1/query").mock(side_effect=[busy, paid])
+    res = run("pay", "stk", "0712345678", "10", "--json")
+    assert res.exit_code == 0, (res.output, res.exception)
+    assert json.loads(res.output)["status"] == "SUCCESS" and push.call_count == 1
+
+
+def test_rejected_query_still_ends_the_wait(isolated):
+    isolated.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    query = isolated.post("/mpesa/stkpushquery/v1/query").respond(400, json={"errorCode": "400.002.02"})
+    res = run("pay", "stk", "0712345678", "10", "--json")
+    assert res.exit_code == 1 and "400.002.02" in json.loads(res.output)["error"] and query.call_count == 1
+
+
 @pytest.mark.parametrize("failing", ["query", "token"])
 def test_network_error_while_waiting_keeps_waiting(isolated, monkeypatch, failing):
     monkeypatch.setattr(server, "STK_QUERY_EVERY_S", 0.02)
@@ -448,4 +483,16 @@ def test_key_check_does_not_blame_the_keys_when_offline(isolated):
 
     isolated.get("/oauth/v1/generate").mock(side_effect=httpx.ConnectError("down"))
     ok, message = cli.check_keys("sandbox", "k", "s")
-    assert not ok and "could not reach" in message and "rejected" not in message
+    assert not ok and "Could not reach https://sandbox.safaricom.co.ke" in message and "rejected" not in message
+
+
+def test_key_check_simulator_errors_are_specific(isolated, monkeypatch):
+    from mpesa_mcp import cli
+
+    monkeypatch.setenv("DARAJA_SIMULATOR_URL", "http://127.0.0.1:1")
+    isolated.route(host="127.0.0.1").mock(side_effect=httpx.ConnectError("down"))
+    ok, message = cli.check_keys("simulator", "k", "s")
+    assert not ok and "http://127.0.0.1:1" in message and "mpesa mock" in message
+    monkeypatch.setenv("DARAJA_SIMULATOR_URL", "http://127.0.0.1:abc")
+    ok, message = cli.check_keys("simulator", "k", "s")
+    assert not ok and "DARAJA_SIMULATOR_URL must be" in message and "rejected" not in message

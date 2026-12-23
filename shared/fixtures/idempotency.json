@@ -1,5 +1,5 @@
 {
-  "_doc": "One send per idempotency key. reserve: `existing` is the stored status before the call (null = new key); `sends` says whether the request goes to Daraja; `stored` is the status right after the reservation; `reported` is what a duplicate caller sees (null when it sends). SENDING is never shown to callers. http_errors: a Daraja reply with this HTTP status and body is stored as `stored`. A 5xx without an errorCode may have been processed, so it is UNKNOWN. before_send: a failure before the payment request reaches Daraja (local validation, or no OAuth token) is stored FAILED, so the key can be retried. callback_first: a callback that arrives before the reply is saved keeps its status; the reply never overwrites it.",
+  "_doc": "One send per idempotency key. reserve: `existing` is the stored status before the call (null = new key); `sends` says whether the request goes to Daraja; `stored` is the status right after the reservation; `reported` is what a duplicate caller sees (null when it sends). SENDING is never shown to callers. http_errors: a Daraja reply with this HTTP status and body is stored as `stored`. A 5xx without an errorCode may have been processed, so it is UNKNOWN. before_send: a failure before the payment request reaches Daraja (local validation, no OAuth token, or a payment connection that was refused and so never opened) is stored FAILED, so the key can be retried. callback_first: a callback that arrives before the reply is saved keeps its status; the reply never overwrites it.",
   "reserve": [
     {
       "name": "new key",
@@ -115,6 +115,11 @@
     {
       "name": "token network error",
       "setup": "token_network",
+      "stored": "FAILED"
+    },
+    {
+      "name": "payment connection refused",
+      "setup": "connect_refused",
       "stored": "FAILED"
     }
   ],

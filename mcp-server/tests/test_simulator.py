@@ -64,6 +64,15 @@ def test_simulator_url_must_be_loopback(monkeypatch):
         Config(env="simulator", consumer_key="k", consumer_secret="s")
 
 
+@pytest.mark.parametrize("url", ["http://127.0.0.1:abc", "http://127.0.0.1:99999", "http://[::1", "127.0.0.1:8790",
+                                 "ftp://127.0.0.1:8790", "http://127.0.0.1:8790/\x01", "http://bob:hunter2@127.0.0.1:8790"])
+def test_bad_simulator_url_is_refused_without_echoing_it(url, monkeypatch):
+    monkeypatch.setenv("DARAJA_SIMULATOR_URL", url)
+    with pytest.raises(ValueError, match="DARAJA_SIMULATOR_URL must be") as err:
+        Config(env="simulator", consumer_key="k", consumer_secret="s")
+    assert "hunter2" not in str(err.value)
+
+
 def test_http_callbacks_only_in_simulator():
     sim = Config(env="simulator", consumer_key="k", consumer_secret="s")
     assert sim.callback("http://localhost:8787/cb", "/x") == "http://localhost:8787/cb"

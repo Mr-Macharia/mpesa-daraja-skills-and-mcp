@@ -85,7 +85,7 @@ await daraja.b2cPayment({ phone: "0712345678", amount: 500, remarks: "Refund", i
 await daraja.b2bPayment({ receiverShortcode: "600001", amount: 2000, accountReference: "INV-778", idempotencyKey: "supplier-inv-778" });
 ```
 
-B2C and B2B need `initiatorName` and `securityCredential`. Use `securityCredential(password, certificate)` to encrypt the initiator password with Safaricom's certificate. If a payout fails with a network error, or a gateway 5xx with no Daraja `errorCode`, its outcome is `UNKNOWN`. Calling again with the same key returns the stored request instead of paying twice. Check `transactionStatus` before you decide anything.
+B2C and B2B need `initiatorName` and `securityCredential`. Use `securityCredential(password, certificate)` to encrypt the initiator password with Safaricom's certificate. If a payout fails with a network error after connecting, or a gateway 5xx with no Daraja `errorCode`, its outcome is `UNKNOWN`. Calling again with the same key returns the stored request instead of paying twice. Check `transactionStatus` before you decide anything.
 
 `dailyBudget` / `monthlyBudget` cap B2C, B2B and tax payouts per EAT day and month, in whole shillings. Failed payouts don't count; `UNKNOWN` ones do. A payout that would go over asks `approve` (refused without it). The check runs inside `store.reserve`, so two concurrent payouts can't overspend. `await daraja.spend()` (and the read-only `spend` agent tool) returns totals per EAT day, month and kind, plus what is left of each budget.
 

@@ -9,7 +9,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - Two processes opening a new state database, or upgrading an old one, at the same moment (for example, the MCP server and the CLI) could fail with `database is locked` or `duplicate column name`. The second one now waits. Nothing was sent when this happened.
 - `mpesa` commands no longer print a traceback when Daraja or the local simulator can't be reached. They say what could not be reached and, when it is certain, that the request was not sent.
 - Waiting for an STK Push no longer stops when a status check hits a network error after Daraja accepted the push. It keeps asking until the timeout.
-- The key check no longer says `credentials rejected` when it could not reach Daraja.
+- The key check no longer says `credentials rejected` when it could not reach Daraja. It names the URL, and suggests `mpesa mock` for the simulator.
+- Waiting for an STK Push (Python, Node and n8n) also continues when a status check gets HTTP 429 or a 5xx reply. In Node and n8n, a network error during a status check no longer ends the wait either.
+- A payment whose connection was refused, or whose host name could not be found, is now stored as `FAILED` instead of `UNKNOWN` (Python, Node and n8n), because nothing was sent. The same key can be used again. A connection lost after opening, or a connection timeout, is still `UNKNOWN`.
+- The error for a payment connection lost partway now names the URL. It still says to query before retrying.
+- `DARAJA_SIMULATOR_URL` is checked when it is read. A malformed URL, or one with a username or password, gives a clear error that does not repeat the URL.
+
+### Changed
+
+- The Node library no longer follows HTTP redirects on Daraja POST requests. A redirected payment is stored as `UNKNOWN`.
 
 ## [n8n-nodes-daraja-mpesa 0.2.1] - 2026-12-23
 

@@ -28,6 +28,12 @@ function notSent<E>(exc: E): E {
   return exc;
 }
 
+/** What fetch throws when it gets no answer: TypeError, or TimeoutError from AbortSignal.timeout. */
+const isNetworkError = (exc: unknown) => exc instanceof TypeError || (exc as Error)?.name === "TimeoutError";
+
+/** fetch's cause codes for a connection that never opened: no request bytes left. */
+const NEVER_CONNECTED = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"];
+
 export const BASE_URLS = {
   sandbox: "https://sandbox.safaricom.co.ke",
   production: "https://api.safaricom.co.ke",
@@ -397,7 +403,8 @@ export class Daraja {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      });
+        redirect: "error", // a followed redirect could be refused after Daraja had the request
+      }).catch((exc) => { throw NEVER_CONNECTED.includes(exc?.cause?.code) ? notSent(exc) : exc; });
       if (status === 401 && attempt === 0) continue;
       if (status >= 400) throw new DarajaError(status, body);
       return body;
@@ -784,7 +791,13 @@ export class Daraja {
       const found = await this.store.latestResult([checkout]);
       if (found && !pendingVerification(found)) break;
       if (Date.now() >= nextQuery) {
-        if ((await this.stkQueryOnce(checkout))[0]) break;
+        try {
+          if ((await this.stkQueryOnce(checkout))[0]) break;
+        } catch (exc) {
+          // The push was accepted: a network blip or a busy Daraja must not end the wait.
+          if (exc instanceof DarajaError ? exc.status !== 429 && exc.status < 500 : !isNetworkError(exc)) throw exc;
+          console.warn(`STK Query for ${checkout} failed, will ask again: ${exc}`);
+        }
         nextQuery = Date.now() + t.queryEveryMs;
       }
       await sleep(t.pollMs);
