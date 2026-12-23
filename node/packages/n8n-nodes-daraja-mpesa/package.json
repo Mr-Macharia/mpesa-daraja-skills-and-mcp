@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-daraja-mpesa",
-  "version": "0.3.0",
+  "version": "0.2.1",
   "description": "n8n community nodes for Safaricom's M-Pesa Daraja API, usable in workflows and AI agents: STK Push, B2C, B2B, status, balance and reversal, plus an M-Pesa Trigger for callbacks. Idempotent payouts with guardrails.",
   "author": {
     "name": "Gichogu Macharia",

@@ -1,12 +1,16 @@
 name: release
 
-# Push a tag like v0.1.0 (matching mcp-server/pyproject.toml and server.json) to publish.
+# Push a tag like v0.1.0 (matching mcp-server/pyproject.toml and server.json) to publish everything.
+# Run it by hand on main to publish only the npm packages: `gh workflow run release.yml --ref main`.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 jobs:
   test:
+    # Every other job needs this one, so a manual run from another branch publishes nothing.
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -18,12 +22,14 @@ jobs:
       - run: python tools/sync_skills.py --check
       - run: pytest mcp-server
       - name: Tag must match the package version
+        if: github.event_name == 'push'
         run: |
           version=$(python -c "import tomllib;print(tomllib.load(open('mcp-server/pyproject.toml','rb'))['project']['version'])")
           test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$version"; exit 1; }
 
   pypi:
     needs: test
+    if: github.event_name == 'push' # skipping this also skips mcp-registry
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: pypi
