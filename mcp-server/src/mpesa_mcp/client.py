@@ -35,6 +35,17 @@ class DarajaError(Exception):
         super().__init__(f"Daraja HTTP {status}: {code or ''} {msg or ''} {hint}".strip())
 
 
+def _is_simulator_url(url: str) -> bool:
+    try:
+        httpx.URL(url)  # refuses some URLs urlsplit accepts
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises ValueError when it is not a valid port
+    except (ValueError, httpx.InvalidURL):
+        return False
+    return (parts.scheme in ("http", "https") and "@" not in parts.netloc and "?" not in url and "#" not in url
+            and parts.hostname in ("127.0.0.1", "localhost", "::1"))
+
+
 @dataclass
 class Config:
     env: str
@@ -57,9 +68,9 @@ class Config:
             self.base_url = (os.environ.get("DARAJA_SIMULATOR_URL", "").strip() or self.base_url).rstrip("/")
             # Loopback only: a remote URL could be live Daraja, skipping the production guard
             # while every result says SIMULATED.
-            if urlsplit(self.base_url).hostname not in ("127.0.0.1", "localhost", "::1"):
-                raise ValueError(f"DARAJA_SIMULATOR_URL must be a loopback address (127.0.0.1, localhost), "
-                                 f"got {self.base_url!r}")
+            if not _is_simulator_url(self.base_url):  # never echo it: it may hold a password
+                raise ValueError("DARAJA_SIMULATOR_URL must be a loopback address (127.0.0.1, localhost) like "
+                                 "http://127.0.0.1:8790, with no username, password, query or fragment.")
 
     @classmethod
     def from_env(cls) -> Config:
@@ -165,7 +176,11 @@ class DarajaClient:
                 raise
             headers = {"Authorization": f"Bearer {token}"}
             headers.update(extra_headers or {})
-            resp = await self._http.post(f"{self.config.base_url}{path}", json=payload, headers=headers)
+            try:
+                resp = await self._http.post(f"{self.config.base_url}{path}", json=payload, headers=headers)
+            except httpx.ConnectError as exc:  # the connection never opened, so no request bytes left
+                exc.not_sent = True  # type: ignore[attr-defined]
+                raise
             if resp.status_code == 401 and attempt == 0:
                 continue
             body = _json(resp)

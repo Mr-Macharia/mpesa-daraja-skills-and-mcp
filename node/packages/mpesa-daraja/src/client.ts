@@ -28,6 +28,13 @@ function notSent<E>(exc: E): E {
   return exc;
 }
 
+/** No full answer from fetch: could not connect, reply cut off, or AbortSignal.timeout. Any other TypeError is a bug. */
+const isNetworkError = (exc: unknown) => (exc as Error)?.name === "TimeoutError" ||
+  (exc instanceof TypeError && /^(fetch failed|terminated)$/.test(exc.message));
+
+/** fetch's cause codes for a connection that never opened: no request bytes left. */
+const NEVER_CONNECTED = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"];
+
 export const BASE_URLS = {
   sandbox: "https://sandbox.safaricom.co.ke",
   production: "https://api.safaricom.co.ke",
@@ -397,7 +404,8 @@ export class Daraja {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      });
+        redirect: "error", // a followed redirect could be refused after Daraja had the request
+      }).catch((exc) => { throw NEVER_CONNECTED.includes(exc?.cause?.code) ? notSent(exc) : exc; });
       if (status === 401 && attempt === 0) continue;
       if (status >= 400) throw new DarajaError(status, body);
       return body;
@@ -477,7 +485,7 @@ export class Daraja {
       }
       // No answer: it may or may not have been processed.
       await this.store.saveRequest({ key, kind, status: "UNKNOWN", response: { error: String(exc) }, ids: extra });
-      throw new Error(`Network error, outcome UNKNOWN for '${key}': check before retrying (${exc})`);
+      throw new Error(`Network error from ${this.baseUrl}, outcome UNKNOWN for '${key}': check before retrying (${exc})`);
     }
     const ids = { ...idsFrom(resp), ...extraIds };
     const status = ackStatus(resp);
@@ -784,7 +792,13 @@ export class Daraja {
       const found = await this.store.latestResult([checkout]);
       if (found && !pendingVerification(found)) break;
       if (Date.now() >= nextQuery) {
-        if ((await this.stkQueryOnce(checkout))[0]) break;
+        try {
+          if ((await this.stkQueryOnce(checkout))[0]) break;
+        } catch (exc) {
+          // The push was accepted: a network blip or a busy Daraja must not end the wait.
+          if (exc instanceof DarajaError ? exc.status !== 429 && exc.status < 500 : !isNetworkError(exc)) throw exc;
+          console.warn(`STK Query for ${checkout} failed, will ask again: ${exc}`);
+        }
         nextQuery = Date.now() + t.queryEveryMs;
       }
       await sleep(t.pollMs);

@@ -148,6 +148,8 @@ async def test_failure_before_send_releases_the_key(case, daraja, monkeypatch): 
     kw = {}
     if case["setup"] == "invalid_command":
         kw["command"] = "NotACommand"
+    elif case["setup"] == "connect_refused":
+        route.mock(side_effect=httpx.ConnectError("refused"))
     else:
         async def no_token(force=False):
             if case["setup"] == "token_503":
@@ -156,7 +158,7 @@ async def test_failure_before_send_releases_the_key(case, daraja, monkeypatch): 
         monkeypatch.setattr(server.client(), "token", no_token)
     with pytest.raises((ValueError, DarajaError, httpx.HTTPError)):
         await server.b2c_payment("254712345678", 100, "Refund", idempotency_key="k", **kw)
-    assert route.call_count == 0
+    assert route.call_count == (case["setup"] == "connect_refused")  # one refused attempt, never a second
     assert server.state().get_request("k").status == case["stored"]
     assert server.state().reserve("k", "b2c") is None  # the key can be sent again
 

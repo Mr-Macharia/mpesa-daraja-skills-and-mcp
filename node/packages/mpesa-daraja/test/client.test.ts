@@ -36,6 +36,9 @@ function client(f: ReturnType<typeof fake>, extra = {}) {
   });
 }
 
+/** What Node's fetch throws when the network fails. */
+const fetchFailed = (code: string) => new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+
 const stkCallback = (code = 0) => ({ Body: { stkCallback: { MerchantRequestID: "m1", CheckoutRequestID: "ws_CO_1",
   ResultCode: code, ResultDesc: "x", ...(code === 0 ? { CallbackMetadata: { Item: [{ Name: "MpesaReceiptNumber", Value: "NLJ7RT61SV" }] } } : {}) } } });
 
@@ -97,6 +100,35 @@ test("a callback moves the request to SUCCESS with the receipt", async () => {
   const out = await d.getResult("order-7");
   assert.equal(out.status, "SUCCESS");
   assert.equal(out.receipt, "NLJ7RT61SV");
+});
+
+test("stkPushAndWait keeps waiting through network errors, 429 and 5xx", async () => {
+  const f = fake({
+    "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK],
+    "/mpesa/stkpushquery/v1/query": [() => [0, fetchFailed("ECONNRESET")], () => [0, new TypeError("terminated")],
+      () => [0, new DOMException("timed out", "TimeoutError")], () => [429, {}], () => [503, {}],
+      () => [200, { ResponseCode: "0", ResultCode: "0", ResultDesc: "ok" }]],
+  });
+  const out = await client(f).stkPushAndWait({ phone: "0712345678", amount: 1, accountReference: "a" });
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(f.of("/mpesa/stkpush/v1/processrequest").length, 1);
+  assert.equal(f.of("/mpesa/stkpushquery/v1/query").length, 6);
+});
+
+test("stkPushAndWait does not hide a code bug as a network error", async () => {
+  const f = fake({
+    "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK],
+    "/mpesa/stkpushquery/v1/query": () => [0, new TypeError("Cannot read properties of null")],
+  });
+  await assert.rejects(client(f).stkPushAndWait({ phone: "0712345678", amount: 1, accountReference: "a", timeoutS: 10 }), /Cannot read/);
+});
+
+test("stkPushAndWait stops when Daraja rejects the query", async () => {
+  const f = fake({
+    "/mpesa/stkpush/v1/processrequest": () => [200, STK_ACK],
+    "/mpesa/stkpushquery/v1/query": () => [400, { errorCode: "400.002.02" }],
+  });
+  await assert.rejects(client(f).stkPushAndWait({ phone: "0712345678", amount: 1, accountReference: "a" }), DarajaError);
 });
 
 test("stkPushAndWait returns the final result from STK Query", async () => {
@@ -258,18 +290,35 @@ test("a crash between send and save never resends", async () => {
 for (const c of IDEM.before_send) {
   test(`a failure before sending releases the key: ${c.name}`, async () => {
     const store = new MemoryStore();
+    const refused = c.setup === "connect_refused";
     const token = c.setup === "token_503" ? () => [503, {}] : () => [0, new TypeError("fetch failed")];
     const f = fake({
-      "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK],
-      ...(c.setup === "invalid_command" ? {} : { "/oauth/v1/generate": token as Route }),
+      "/mpesa/b2c/v3/paymentrequest": () => refused ? [0, fetchFailed("ECONNREFUSED")] : [200, B2C_ACK],
+      ...(c.setup === "invalid_command" || refused ? {} : { "/oauth/v1/generate": token as Route }),
     });
     const args = c.setup === "invalid_command" ? { ...PAYOUT, command: "NotACommand" as any } : PAYOUT;
     await assert.rejects(client(f, { store }).b2cPayment(args));
-    assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, 0);
+    assert.equal(f.of("/mpesa/b2c/v3/paymentrequest").length, refused ? 1 : 0); // one refused attempt, never a second
     assert.equal((await store.getRequest("k"))!.status, c.stored);
     assert.equal(await store.reserve("k", "b2c"), undefined); // the key can be sent again
   });
 }
+
+test("a payment connection lost after opening stays UNKNOWN", async () => {
+  const store = new MemoryStore();
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [0, fetchFailed("ECONNRESET")] });
+  await assert.rejects(client(f, { store }).b2cPayment(PAYOUT), /sandbox\.safaricom\.co\.ke, outcome UNKNOWN/);
+  assert.equal((await store.getRequest("k"))!.status, "UNKNOWN");
+});
+
+test("a payment request never follows a redirect", async () => {
+  // Following one could fail to connect after Daraja already had the request, and look like "not sent".
+  let redirect: string | undefined;
+  const f = fake({ "/mpesa/b2c/v3/paymentrequest": () => [200, B2C_ACK] });
+  const fetch = ((url: string, init: RequestInit) => { redirect = init.redirect; return f.fetch(url, init); }) as typeof globalThis.fetch;
+  await client(f, { fetch }).b2cPayment(PAYOUT);
+  assert.equal(redirect, "error");
+});
 
 for (const c of IDEM.callback_first) {
   test(`a callback before the reply keeps its result: ${c.name}`, async () => {
