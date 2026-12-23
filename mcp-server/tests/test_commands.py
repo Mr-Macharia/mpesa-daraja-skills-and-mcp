@@ -407,3 +407,45 @@ def test_reconcile_table_json_csv(isolated):
     assert run("reconcile", "--since", "today", "--json", "--csv").exit_code != 0
     assert run("reconcile").exit_code != 0
     assert run("reconcile", "--since", "nope").exit_code != 0
+
+
+def test_unreachable_daraja_is_an_error_message_not_a_traceback(isolated):
+    isolated.get("/oauth/v1/generate").mock(side_effect=httpx.ConnectError("All connection attempts failed"))
+    push = isolated.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    res = run("pay", "stk", "0712345678", "10", "--key", "order-1", "--json")
+    assert res.exit_code == 1 and isinstance(res.exception, SystemExit)
+    message = json.loads(res.output)["error"]
+    assert "Could not reach" in message and "was not sent" in message
+    assert push.call_count == 0 and server.state().get_request("order-1").status == "FAILED"
+
+
+def test_unreachable_simulator_suggests_mpesa_mock(isolated, monkeypatch):
+    isolated.get("/oauth/v1/generate").mock(side_effect=httpx.ConnectError("down"))
+    monkeypatch.setattr(server.client().config, "env", "simulator")
+    res = run("pay", "stk", "0712345678", "10", "--json")
+    assert res.exit_code == 1 and "mpesa mock" in json.loads(res.output)["error"]
+
+
+@pytest.mark.parametrize("failing", ["query", "token"])
+def test_network_error_while_waiting_keeps_waiting(isolated, monkeypatch, failing):
+    monkeypatch.setattr(server, "STK_QUERY_EVERY_S", 0.02)
+    down, token = httpx.ConnectError("down"), httpx.Response(200, json={"access_token": "T1", "expires_in": "0"})
+    push = isolated.post("/mpesa/stkpush/v1/processrequest").respond(200, json=STK_ACK)
+    paid = httpx.Response(200, json={"ResponseCode": "0", "ResultCode": "0", "ResultDesc": "ok"})
+    query = isolated.post("/mpesa/stkpushquery/v1/query")
+    if failing == "query":
+        query.mock(side_effect=[down, paid])
+    else:
+        isolated.get("/oauth/v1/generate").mock(side_effect=[token, down, token])
+        query.mock(return_value=paid)
+    res = run("pay", "stk", "0712345678", "10", "--json")
+    assert res.exit_code == 0, (res.output, res.exception)
+    assert json.loads(res.output)["status"] == "SUCCESS" and push.call_count == 1
+
+
+def test_key_check_does_not_blame_the_keys_when_offline(isolated):
+    from mpesa_mcp import cli
+
+    isolated.get("/oauth/v1/generate").mock(side_effect=httpx.ConnectError("down"))
+    ok, message = cli.check_keys("sandbox", "k", "s")
+    assert not ok and "could not reach" in message and "rejected" not in message

@@ -175,11 +175,28 @@ def _show_outcome(out: Any, as_json: bool) -> None:
     console.print(ui.panel(grid, title="Result", style=style, width=min(console.width, 100)))
 
 
+def _network_message(exc: Exception) -> str:
+    """Say what could not be reached and, only when it is certain, that the request never left."""
+    from . import server
+
+    config = server.client().config
+    message = f"Could not reach {config.base_url} ({exc or type(exc).__name__})."
+    if getattr(exc, "request_not_sent", False):
+        message += " This request was not sent, so it is safe to run the command again."
+    if config.env == "simulator":
+        return message + " Is the simulator running? Start it with `mpesa mock` in another terminal."
+    return message + " Check your internet connection, VPN, proxy or firewall."
+
+
 def _run_tool(coro, as_json: bool):
+    import httpx
+
     from .client import DarajaError
 
     try:
         return asyncio.run(coro)
+    except httpx.HTTPError as exc:
+        _fail(_network_message(exc), as_json)
     except (PermissionError, ValueError, RuntimeError, KeyError, DarajaError) as exc:
         _fail(str(exc), as_json)
 
